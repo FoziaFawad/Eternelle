@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" fill="none">
+  <rect width="600" height="600" fill="#1a1a1a"/>
+  <circle cx="300" cy="300" r="190" stroke="#c59f5d" stroke-opacity="0.2" stroke-width="2"/>
+  <polygon points="220,210 380,210 440,285 300,440 160,285" fill="#111111" stroke="#c59f5d" stroke-width="4"/>
+  <line x1="160" y1="285" x2="440" y2="285" stroke="#c59f5d" stroke-width="2.5"/>
+  <polyline points="220,210 260,285 300,440 340,285 380,210" stroke="#dec79f" stroke-opacity="0.6" stroke-width="2" fill="none"/>
+  <text x="300" y="515" text-anchor="middle" fill="#c59f5d" font-family="Playfair Display, serif" font-size="24" letter-spacing="4">ÉTERNELLE GEMS</text>
+</svg>

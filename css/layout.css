@@ -1,0 +1,22 @@
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--surface-900);
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--gold-primary);
+    border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--gold-light);
+}
+
+.gold-grid-bg {
+    background-image: radial-gradient(#c59f5d 1px, transparent 1px);
+    background-size: 20px 20px;
+}

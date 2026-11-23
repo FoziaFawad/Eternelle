@@ -1,0 +1,20 @@
+.luxury-card {
+    background-color: rgba(26, 26, 26, 0.85);
+    border: 1px solid #1f2937;
+    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s ease, box-shadow 0.3s ease;
+}
+
+.luxury-card:hover {
+    transform: translateY(-4px);
+    border-color: var(--border-gold);
+    box-shadow: 0 20px 35px -15px rgba(197, 159, 93, 0.16);
+}
+
+.status-pill {
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.25rem 0.75rem;
+    border-radius: 9999px;
+}
