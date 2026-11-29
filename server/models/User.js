@@ -9,7 +9,8 @@ const USER_ROLES = Object.freeze({
 
 const USER_STATUS = Object.freeze({
     ACTIVE: 'ACTIVE',
-    SUSPENDED: 'SUSPENDED'
+    SUSPENDED: 'SUSPENDED',
+    BANNED: 'BANNED'
 });
 
 const userSchema = new mongoose.Schema(
@@ -62,6 +63,15 @@ const userSchema = new mongoose.Schema(
             default: USER_STATUS.ACTIVE,
             index: true
         },
+        banReason: {
+            type: String,
+            trim: true,
+            default: ''
+        },
+        bannedAt: {
+            type: Date,
+            default: null
+        },
         failedLoginAttempts: {
             type: Number,
             default: 0,
@@ -98,6 +108,8 @@ userSchema.methods.toSafeJSON = function toSafeJSON() {
         phone: this.phone || '',
         shippingAddress: this.shippingAddress || '',
         status: this.status,
+        banReason: this.banReason || '',
+        bannedAt: this.bannedAt || null,
         lastLoginAt: this.lastLoginAt,
         createdAt: this.createdAt
     };

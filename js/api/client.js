@@ -142,7 +142,8 @@
             list: (params) => request('/api/categories', { params }),
             create: (payload) => request('/api/categories', { method: 'POST', body: payload }),
             update: (id, payload) => request(`/api/categories/${id}`, { method: 'PATCH', body: payload }),
-            remove: (id) => request(`/api/categories/${id}`, { method: 'DELETE' })
+            remove: (id, reassignTo) =>
+                request(`/api/categories/${id}`, { method: 'DELETE', params: reassignTo ? { reassignTo } : undefined })
         },
         shops: {
             list: (params) => request('/api/shops', { params }),
@@ -185,9 +186,15 @@
         },
         admin: {
             overview: () => request('/api/admin/overview'),
+            updateShop: (id, payload) => request(`/api/admin/shops/${id}`, { method: 'PATCH', body: payload }),
+            deleteShop: (id) => request(`/api/admin/shops/${id}`, { method: 'DELETE' }),
             users: () => request('/api/admin/users'),
-            setUserStatus: (id, status) =>
-                request(`/api/admin/users/${id}/status`, { method: 'PATCH', body: { status } }),
+            createUser: (payload) => request('/api/admin/users', { method: 'POST', body: payload }),
+            updateUser: (id, payload) => request(`/api/admin/users/${id}`, { method: 'PATCH', body: payload }),
+            setUserRole: (id, role) => request(`/api/admin/users/${id}/role`, { method: 'PATCH', body: { role } }),
+            setUserStatus: (id, status, banReason = '') =>
+                request(`/api/admin/users/${id}/status`, { method: 'PATCH', body: { status, banReason } }),
+            deleteUser: (id) => request(`/api/admin/users/${id}`, { method: 'DELETE' }),
             orders: () => request('/api/admin/orders'),
             updateSettings: (payload) => request('/api/admin/settings', { method: 'PATCH', body: payload })
         }

@@ -34,6 +34,10 @@ async function authenticate(req, _res, next) {
         if (!user) {
             throw new HttpError(401, 'Account no longer exists.');
         }
+        if (user.status === USER_STATUS.BANNED) {
+            const reason = user.banReason ? ` Reason: ${user.banReason}` : '';
+            throw new HttpError(403, `Your account has been banned by an administrator.${reason}`);
+        }
         if (user.status !== USER_STATUS.ACTIVE) {
             throw new HttpError(403, 'Your account has been suspended. Please contact support.');
         }

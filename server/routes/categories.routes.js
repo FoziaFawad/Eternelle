@@ -133,7 +133,15 @@ router.patch(
         if (typeof isActive === 'boolean') category.isActive = isActive;
 
         await category.save();
-        return res.json({ category: category.toJSON() });
+        await recordAudit({
+            actor: req.user,
+            action: 'CATEGORY_UPDATED',
+            targetType: 'Category',
+            targetId: category._id,
+            targetLabel: `${category.name} (${category.type})`,
+            ipAddress: req.ip
+        });
+        return res.json({ message: `Category "${category.name}" updated.`, category: category.toJSON() });
     })
 );
 
@@ -148,22 +156,33 @@ router.delete(
         const category = await Category.findById(req.params.id);
         if (!category) throw new HttpError(404, 'Category not found.');
 
-        const inUse =
-            category.type === CATEGORY_TYPES.PRODUCT
-                ? await Product.exists({ categoryId: category._id })
-                : await Shop.exists({ categoryId: category._id });
-
-        if (inUse) {
-            category.isActive = false;
-            await category.save();
-            return res.json({
-                message: 'Category has linked items, so it was archived (deactivated) instead of hard-deleted.',
-                category: category.toJSON()
-            });
+        const { reassignTo } = req.query || {};
+        if (reassignTo && isValidObjectId(reassignTo) && reassignTo !== String(category._id)) {
+            const targetCat = await Category.findOne({ _id: reassignTo, type: category.type });
+            if (!targetCat) {
+                throw new HttpError(400, 'Replacement category not found or type mismatch.');
+            }
+            if (category.type === CATEGORY_TYPES.PRODUCT) {
+                await Product.updateMany({ categoryId: category._id }, { $set: { categoryId: targetCat._id } });
+            } else {
+                await Shop.updateMany({ categoryId: category._id }, { $set: { categoryId: targetCat._id } });
+            }
         }
 
+        const deletedLabel = `${category.name} (${category.type})`;
         await category.deleteOne();
-        return res.json({ message: 'Category removed from database.' });
+
+        await recordAudit({
+            actor: req.user,
+            action: 'CATEGORY_DELETED',
+            targetType: 'Category',
+            targetId: category._id,
+            targetLabel: deletedLabel,
+            details: reassignTo ? `Migrated linked records to ${reassignTo} before deletion.` : 'Permanently deleted by Admin.',
+            ipAddress: req.ip
+        });
+
+        return res.json({ message: `Category "${category.name}" deleted from MongoDB.` });
     })
 );
 

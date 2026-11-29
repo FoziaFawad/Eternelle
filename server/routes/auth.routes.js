@@ -164,6 +164,10 @@ router.post(
             throw new HttpError(401, 'Invalid email address or password.');
         }
 
+        if (user.status === USER_STATUS.BANNED) {
+            const reason = user.banReason ? ` Reason: ${user.banReason}` : '';
+            throw new HttpError(403, `This account has been permanently banned.${reason}`);
+        }
         if (user.status !== USER_STATUS.ACTIVE) {
             throw new HttpError(403, 'This account has been suspended. Please contact platform governance.');
         }

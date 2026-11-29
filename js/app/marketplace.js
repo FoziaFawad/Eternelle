@@ -41,8 +41,16 @@
         notifications: [],
         adminOverview: null,
         adminUsers: [],
+        adminProducts: [],
         adminOrders: [],
         adminCategories: [],
+        adminShopSearch: '',
+        adminProductSearch: '',
+        adminProductShopFilter: '',
+        adminProductStatusFilter: 'ALL',
+        adminUserSearch: '',
+        adminUserRoleFilter: 'ALL',
+        adminUserStatusFilter: 'ALL',
 
         // Filters
         selectedCategory: 'All', // slug or 'All'
@@ -279,16 +287,21 @@
             }
             syncHeaderState();
         } else if (AppState.user.role === 'ADMIN') {
-            const [ov, usersRes, ordRes, catsRes] = await Promise.all([
+            const [ov, usersRes, ordRes, catsRes, prodsRes] = await Promise.all([
                 ApiClient.admin.overview(),
                 ApiClient.admin.users(),
                 ApiClient.admin.orders(),
-                ApiClient.categories.list({ includeInactive: 'true' })
+                ApiClient.categories.list({ includeInactive: 'true' }),
+                ApiClient.products.list({ includeAll: 'true' })
             ]);
             AppState.adminOverview = ov;
             AppState.adminUsers = usersRes.users || [];
             AppState.adminOrders = ordRes.orders || [];
             AppState.adminCategories = catsRes.categories || [];
+            AppState.adminProducts = prodsRes.products || [];
+            AppState.productCategories = catsRes.productCategories || [];
+            AppState.shopCategories = catsRes.shopCategories || [];
+            AppState.supportedMetals = catsRes.supportedMetals || AppState.supportedMetals;
         }
     }
 
@@ -1004,7 +1017,7 @@
         }
     };
 
-    /* ================= ADMIN ACTIONS ================= */
+    /* ================= ADMIN ACTIONS (SHOPS, PRODUCTS, CATEGORIES, USERS) ================= */
     window.adminSetShopStatus = async function adminSetShopStatus(shopId, status) {
         try {
             const res = await ApiClient.shops.setStatus(shopId, status);
@@ -1016,10 +1029,238 @@
         }
     };
 
-    window.adminSetUserStatus = async function adminSetUserStatus(userId, status) {
+    window.openAdminEditShopModal = function openAdminEditShopModal(shopId) {
+        const shop = (AppState.adminOverview?.shops || []).find((s) => s.id === shopId);
+        if (!shop) return;
+        const shopCats = AppState.adminCategories.filter((c) => c.type === 'SHOP');
+
+        openModal(`
+            <form onsubmit="event.preventDefault(); adminSubmitEditShop(this, '${esc(shop.id)}');" style="padding-top:6px;">
+                <span class="mp-kicker">Admin Shop Management</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:16px;">Edit Shop: ${esc(shop.name)}</h3>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Shop Name *</label>
+                        <input type="text" name="name" required value="${esc(shop.name)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Shop Category *</label>
+                        <select name="categoryId" required class="luxury-select" style="width:100%;">
+                            ${shopCats
+                                .map(
+                                    (c) =>
+                                        `<option value="${esc(c.id)}" ${shop.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`
+                                )
+                                .join('')}
+                        </select>
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Origin City *</label>
+                        <input type="text" name="origin" required value="${esc(shop.origin || '')}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Shop Status *</label>
+                        <select name="status" class="luxury-select" style="width:100%;">
+                            ${['VERIFIED', 'PENDING_REVIEW', 'SUSPENDED']
+                                .map((st) => `<option value="${st}" ${shop.status === st ? 'selected' : ''}>${st}</option>`)
+                                .join('')}
+                        </select>
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label" style="color:#25d366;">WhatsApp Number *</label>
+                        <input type="tel" name="whatsappNumber" required value="${esc(shop.whatsappNumber || '')}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Contact Email</label>
+                        <input type="email" name="contactEmail" value="${esc(shop.contactEmail || '')}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Description *</label>
+                    <textarea name="description" rows="3" required class="luxury-input" style="width:100%;">${esc(shop.description || '')}</textarea>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Specialties (comma-separated)</label>
+                        <input type="text" name="specialties" value="${esc((shop.specialties || []).join(', '))}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Address</label>
+                        <input type="text" name="address" value="${esc(shop.address || '')}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Banner Image URL</label>
+                    <input type="url" name="banner" value="${esc(shop.banner || '')}" class="luxury-input" style="width:100%;">
+                </div>
+                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Save Shop Changes</button>
+            </form>
+        `);
+    };
+
+    window.adminSubmitEditShop = async function adminSubmitEditShop(form, shopId) {
         try {
-            const res = await ApiClient.admin.setUserStatus(userId, status);
-            showToast(res.message || 'User status updated.');
+            const res = await ApiClient.admin.updateShop(shopId, {
+                name: form.name.value.trim(),
+                categoryId: form.categoryId.value,
+                origin: form.origin.value.trim(),
+                status: form.status.value,
+                whatsappNumber: form.whatsappNumber.value.trim(),
+                contactEmail: form.contactEmail.value.trim(),
+                description: form.description.value.trim(),
+                specialties: form.specialties.value.trim(),
+                address: form.address.value.trim(),
+                banner: form.banner.value.trim()
+            });
+            closeModal();
+            showToast(res.message || 'Shop updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminDeleteShop = async function adminDeleteShop(shopId, shopName, productCount) {
+        const msg =
+            productCount > 0
+                ? `Permanently delete shop "${shopName}" AND its ${productCount} product(s) from MongoDB? This cannot be undone.`
+                : `Permanently delete shop "${shopName}" from MongoDB? This cannot be undone.`;
+        if (!window.confirm(msg)) return;
+        try {
+            const res = await ApiClient.admin.deleteShop(shopId);
+            showToast(res.message || 'Shop deleted.');
+            await Promise.all([loadCategoriesAndMetals(), loadDashboardData()]);
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.openAdminEditProductModal = function openAdminEditProductModal(productId) {
+        const p = AppState.adminProducts.find((item) => item.id === productId);
+        if (!p) return;
+        const prodCats = AppState.adminCategories.filter((c) => c.type === 'PRODUCT');
+        const allShops = AppState.adminOverview?.shops || [];
+        const metals = AppState.supportedMetals.length
+            ? AppState.supportedMetals
+            : ['18K Yellow Gold', '18K White Gold', '18K Rose Gold', 'Platinum', 'Silver 925'];
+
+        openModal(`
+            <form onsubmit="event.preventDefault(); adminSubmitEditProduct(this, '${esc(p.id)}');" style="padding-top:6px;">
+                <span class="mp-kicker">Admin Catalog Control</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:16px;">Edit Product</h3>
+                <div class="field-group">
+                    <label class="field-label">Product Title *</label>
+                    <input type="text" name="title" required value="${esc(p.title)}" class="luxury-input" style="width:100%;">
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Assigned Shop *</label>
+                        <select name="shopId" required class="luxury-select" style="width:100%;">
+                            ${allShops
+                                .map(
+                                    (s) =>
+                                        `<option value="${esc(s.id)}" ${p.shopId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`
+                                )
+                                .join('')}
+                        </select>
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Product Category *</label>
+                        <select name="categoryId" required class="luxury-select" style="width:100%;">
+                            ${prodCats
+                                .map(
+                                    (c) =>
+                                        `<option value="${esc(c.id)}" ${p.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`
+                                )
+                                .join('')}
+                        </select>
+                    </div>
+                </div>
+                <div class="grid-3">
+                    <div class="field-group">
+                        <label class="field-label">Price (USD) *</label>
+                        <input type="number" name="price" required min="1" step="0.01" value="${esc(p.price)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Stock *</label>
+                        <input type="number" name="stock" required min="0" step="1" value="${esc(p.stock)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Moderation Status *</label>
+                        <select name="status" class="luxury-select" style="width:100%;">
+                            ${['APPROVED', 'FLAGGED', 'DELISTED']
+                                .map((st) => `<option value="${st}" ${p.status === st ? 'selected' : ''}>${st}</option>`)
+                                .join('')}
+                        </select>
+                    </div>
+                </div>
+                <div class="grid-3">
+                    <div class="field-group">
+                        <label class="field-label">Metal *</label>
+                        <select name="metal" required class="luxury-select" style="width:100%;">
+                            ${[...new Set([...metals, p.metal])]
+                                .filter(Boolean)
+                                .map((m) => `<option value="${esc(m)}" ${p.metal === m ? 'selected' : ''}>${esc(m)}</option>`)
+                                .join('')}
+                        </select>
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Carat *</label>
+                        <input type="text" name="carat" required value="${esc(p.carat)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Hallmark *</label>
+                        <input type="text" name="hallmark" required value="${esc(p.hallmark)}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Image URL</label>
+                    <input type="url" name="image" value="${esc(p.image || '')}" class="luxury-input" style="width:100%;">
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Description *</label>
+                    <textarea name="description" rows="3" required class="luxury-input" style="width:100%;">${esc(p.description || '')}</textarea>
+                </div>
+                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Save Product Updates</button>
+            </form>
+        `);
+    };
+
+    window.adminSubmitEditProduct = async function adminSubmitEditProduct(form, productId) {
+        try {
+            const res = await ApiClient.products.update(productId, {
+                title: form.title.value.trim(),
+                shopId: form.shopId.value,
+                categoryId: form.categoryId.value,
+                price: Number(form.price.value),
+                stock: parseInt(form.stock.value, 10),
+                status: form.status.value,
+                metal: form.metal.value,
+                carat: form.carat.value.trim(),
+                hallmark: form.hallmark.value.trim(),
+                image: form.image.value.trim(),
+                description: form.description.value.trim()
+            });
+            closeModal();
+            showToast(res.message || 'Product updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminDeleteProduct = async function adminDeleteProduct(productId, title) {
+        if (!window.confirm(`Permanently delete product "${title}" from MongoDB?`)) return;
+        try {
+            const res = await ApiClient.products.remove(productId);
+            showToast(res.message || 'Product deleted.');
             await loadDashboardData();
             renderMarketplaceView();
         } catch (err) {
@@ -1045,11 +1286,319 @@
         }
     };
 
+    window.openAdminEditCategoryModal = function openAdminEditCategoryModal(catId) {
+        const cat = AppState.adminCategories.find((c) => c.id === catId);
+        if (!cat) return;
+
+        openModal(`
+            <form onsubmit="event.preventDefault(); adminSubmitEditCategory(this, '${esc(cat.id)}');" style="padding-top:6px;">
+                <span class="mp-kicker">Edit ${esc(cat.type)} Category</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:16px;">${esc(cat.name)}</h3>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Category Name *</label>
+                        <input type="text" name="name" required value="${esc(cat.name)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Display Label</label>
+                        <input type="text" name="label" value="${esc(cat.label || '')}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Subtitle</label>
+                    <input type="text" name="subtitle" value="${esc(cat.subtitle || '')}" class="luxury-input" style="width:100%;">
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Image URL</label>
+                        <input type="url" name="image" value="${esc(cat.image || '')}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Sort Order</label>
+                        <input type="number" name="sortOrder" value="${esc(cat.sortOrder ?? 0)}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Save Category Changes</button>
+            </form>
+        `);
+    };
+
+    window.adminSubmitEditCategory = async function adminSubmitEditCategory(form, catId) {
+        try {
+            const res = await ApiClient.categories.update(catId, {
+                name: form.name.value.trim(),
+                label: form.label.value.trim(),
+                subtitle: form.subtitle.value.trim(),
+                image: form.image.value.trim(),
+                sortOrder: Number(form.sortOrder.value)
+            });
+            closeModal();
+            showToast(res.message || 'Category updated.');
+            await Promise.all([loadCategoriesAndMetals(), loadDashboardData()]);
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
     window.adminToggleCategory = async function adminToggleCategory(catId, isActive) {
         try {
             await ApiClient.categories.update(catId, { isActive });
             showToast(`Category ${isActive ? 'activated' : 'archived'}.`);
             await Promise.all([loadCategoriesAndMetals(), loadDashboardData()]);
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.openAdminDeleteCategoryModal = function openAdminDeleteCategoryModal(catId) {
+        const cat = AppState.adminCategories.find((c) => c.id === catId);
+        if (!cat) return;
+        const peers = AppState.adminCategories.filter((c) => c.type === cat.type && c.id !== cat.id && c.isActive);
+
+        openModal(`
+            <form onsubmit="event.preventDefault(); adminConfirmDeleteCategory(this, '${esc(cat.id)}');" style="padding-top:6px;">
+                <span class="mp-kicker" style="color:#fca5a5;">Delete Category</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:10px;">Delete "${esc(cat.name)}"?</h3>
+                <p style="font-size:13px; color:#d1d5db; margin-bottom:16px; line-height:1.6;">
+                    This ${esc(cat.type)} category currently has <strong>${cat.itemCount || 0}</strong> linked item(s).
+                    ${cat.itemCount > 0 ? 'You may optionally migrate those items to another category before permanent deletion.' : 'It can be safely removed from MongoDB.'}
+                </p>
+                ${
+                    cat.itemCount > 0 && peers.length > 0
+                        ? `
+                    <div class="field-group">
+                        <label class="field-label">Reassign Linked Items To (Recommended)</label>
+                        <select name="reassignTo" class="luxury-select" style="width:100%;">
+                            ${peers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
+                            <option value="">Do not reassign (delete category only)</option>
+                        </select>
+                    </div>
+                `
+                        : '<input type="hidden" name="reassignTo" value="">'
+                }
+                <div style="display:flex; gap:10px; margin-top:16px;">
+                    <button type="submit" class="btn-outline" style="flex:1; border-color:rgba(239,68,68,0.65); color:#fecaca; background:#2b0f0f; padding:13px;">Delete Permanently</button>
+                    <button type="button" class="btn-outline" style="flex:0 0 auto; padding:13px 18px;" onclick="closeModal()">Cancel</button>
+                </div>
+            </form>
+        `);
+    };
+
+    window.adminConfirmDeleteCategory = async function adminConfirmDeleteCategory(form, catId) {
+        try {
+            const reassignTo = form.reassignTo ? form.reassignTo.value : '';
+            const res = await ApiClient.categories.remove(catId, reassignTo);
+            closeModal();
+            showToast(res.message || 'Category deleted.');
+            await Promise.all([loadCategoriesAndMetals(), loadDashboardData()]);
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    /* ================= ADMIN USER MANAGEMENT ACTIONS ================= */
+    window.openAdminCreateUserModal = function openAdminCreateUserModal() {
+        openModal(`
+            <form onsubmit="event.preventDefault(); adminSubmitCreateUser(this);" style="padding-top:6px;">
+                <span class="mp-kicker">User Management</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:16px;">Create Admin / User Account</h3>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Full Name *</label>
+                        <input type="text" name="name" required minlength="2" placeholder="Full Name" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Role *</label>
+                        <select name="role" class="luxury-select" style="width:100%;">
+                            <option value="ADMIN">ADMIN (Full Platform Control)</option>
+                            <option value="SELLER">SELLER (Shop Owner)</option>
+                            <option value="BUYER">BUYER (Customer)</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Email Address *</label>
+                        <input type="email" name="email" required placeholder="admin2@eternelle.com" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">WhatsApp Number (Required for Seller)</label>
+                        <input type="tel" name="whatsappNumber" placeholder="+923001234567" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Strong Password * (8+ chars, A-Z, a-z, 0-9, !@#$)</label>
+                    <input type="password" name="password" required minlength="8" placeholder="Admin@Strong1" class="luxury-input" style="width:100%;">
+                </div>
+                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Create Account in MongoDB</button>
+            </form>
+        `);
+    };
+
+    window.adminSubmitCreateUser = async function adminSubmitCreateUser(form) {
+        try {
+            const res = await ApiClient.admin.createUser({
+                name: form.name.value.trim(),
+                email: form.email.value.trim(),
+                role: form.role.value,
+                whatsappNumber: form.whatsappNumber.value.trim(),
+                password: form.password.value
+            });
+            closeModal();
+            showToast(res.message || 'User created.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.openAdminEditUserModal = function openAdminEditUserModal(userId) {
+        const u = AppState.adminUsers.find((item) => item.id === userId);
+        if (!u) return;
+        const isSelf = u.id === AppState.user.id;
+
+        openModal(`
+            <form onsubmit="event.preventDefault(); adminSubmitEditUser(this, '${esc(u.id)}');" style="padding-top:6px;">
+                <span class="mp-kicker">Edit User Profile &amp; Permissions</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:16px;">${esc(u.name)}</h3>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Full Name *</label>
+                        <input type="text" name="name" required value="${esc(u.name)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Email Address *</label>
+                        <input type="email" name="email" required value="${esc(u.email)}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Account Role *</label>
+                        <select name="role" class="luxury-select" style="width:100%;" ${isSelf ? 'disabled' : ''}>
+                            ${['BUYER', 'SELLER', 'ADMIN']
+                                .map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`)
+                                .join('')}
+                        </select>
+                        ${isSelf ? `<input type="hidden" name="role" value="${esc(u.role)}">` : ''}
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Account Status *</label>
+                        <select name="status" class="luxury-select" style="width:100%;" ${isSelf ? 'disabled' : ''}>
+                            ${['ACTIVE', 'SUSPENDED', 'BANNED']
+                                .map((s) => `<option value="${s}" ${u.status === s ? 'selected' : ''}>${s}</option>`)
+                                .join('')}
+                        </select>
+                        ${isSelf ? `<input type="hidden" name="status" value="${esc(u.status)}">` : ''}
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">WhatsApp Number</label>
+                        <input type="tel" name="whatsappNumber" value="${esc(u.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Phone</label>
+                        <input type="tel" name="phone" value="${esc(u.phone || '')}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Ban Reason (Used if status is BANNED)</label>
+                    <input type="text" name="banReason" value="${esc(u.banReason || '')}" placeholder="Optional reason shown to banned user" class="luxury-input" style="width:100%;">
+                </div>
+                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Save User Changes</button>
+            </form>
+        `);
+    };
+
+    window.adminSubmitEditUser = async function adminSubmitEditUser(form, userId) {
+        try {
+            const res = await ApiClient.admin.updateUser(userId, {
+                name: form.name.value.trim(),
+                email: form.email.value.trim(),
+                role: form.role.value,
+                status: form.status.value,
+                whatsappNumber: form.whatsappNumber.value.trim(),
+                phone: form.phone.value.trim(),
+                banReason: form.banReason.value.trim()
+            });
+            closeModal();
+            showToast(res.message || 'User updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminChangeUserRole = async function adminChangeUserRole(userId, name, nextRole) {
+        const actionLabel = nextRole === 'ADMIN' ? `Promote "${name}" to ADMIN with full platform access?` : `Change "${name}"'s role to ${nextRole}?`;
+        if (!window.confirm(actionLabel)) return;
+        try {
+            const res = await ApiClient.admin.setUserRole(userId, nextRole);
+            showToast(res.message || `Role updated to ${nextRole}.`);
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.openAdminBanUserModal = function openAdminBanUserModal(userId, name) {
+        openModal(`
+            <form onsubmit="event.preventDefault(); adminSubmitBanUser(this, '${esc(userId)}');" style="padding-top:6px;">
+                <span class="mp-kicker" style="color:#fca5a5;">Account Ban</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:10px;">Ban "${esc(name)}"?</h3>
+                <p style="font-size:13px; color:#d1d5db; margin-bottom:16px; line-height:1.6;">
+                    Banning immediately revokes all active login sessions, blocks future sign-ins, and suspends their shop (if they are a Seller).
+                </p>
+                <div class="field-group">
+                    <label class="field-label">Ban Reason *</label>
+                    <input type="text" name="banReason" required placeholder="e.g. Fraudulent listings / Policy violation" class="luxury-input" style="width:100%;">
+                </div>
+                <div style="display:flex; gap:10px; margin-top:16px;">
+                    <button type="submit" class="btn-outline" style="flex:1; border-color:rgba(239,68,68,0.65); color:#fecaca; background:#2b0f0f; padding:13px;">Confirm Ban</button>
+                    <button type="button" class="btn-outline" style="flex:0 0 auto; padding:13px 18px;" onclick="closeModal()">Cancel</button>
+                </div>
+            </form>
+        `);
+    };
+
+    window.adminSubmitBanUser = async function adminSubmitBanUser(form, userId) {
+        try {
+            const res = await ApiClient.admin.setUserStatus(userId, 'BANNED', form.banReason.value.trim());
+            closeModal();
+            showToast(res.message || 'User banned.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminSetUserStatus = async function adminSetUserStatus(userId, status) {
+        try {
+            const res = await ApiClient.admin.setUserStatus(userId, status);
+            showToast(res.message || 'User status updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminDeleteUser = async function adminDeleteUser(userId, name, shopName) {
+        const msg = shopName
+            ? `Permanently delete user "${name}" AND their shop "${shopName}" (including all its products) from MongoDB? This cannot be undone.`
+            : `Permanently delete user "${name}" from MongoDB? This cannot be undone.`;
+        if (!window.confirm(msg)) return;
+        try {
+            const res = await ApiClient.admin.deleteUser(userId);
+            showToast(res.message || 'User deleted.');
+            await loadDashboardData();
             renderMarketplaceView();
         } catch (err) {
             showToast(err.message, 'error');
@@ -1131,8 +1680,14 @@
         if (!overlay) return;
 
         const active = document.activeElement;
-        const restoreSearch = active && active.id === 'catalog-search-input';
-        const cursorPos = restoreSearch ? active.selectionStart : null;
+        const focusableSearchIds = [
+            'catalog-search-input',
+            'admin-shop-search',
+            'admin-product-search',
+            'admin-user-search'
+        ];
+        const restoreId = active && focusableSearchIds.includes(active.id) ? active.id : null;
+        const cursorPos = restoreId ? active.selectionStart : null;
 
         if (AppState.loading && AppState.route !== 'auth') {
             overlay.innerHTML = `
@@ -1154,8 +1709,8 @@
         else if (AppState.route === 'checkout') overlay.innerHTML = renderCheckoutView();
         else if (AppState.route === 'dashboard') overlay.innerHTML = renderDashboardView();
 
-        if (restoreSearch) {
-            const input = document.getElementById('catalog-search-input');
+        if (restoreId) {
+            const input = document.getElementById(restoreId);
             if (input) {
                 input.focus();
                 if (cursorPos !== null) input.setSelectionRange(cursorPos, cursorPos);
@@ -2458,42 +3013,151 @@
         const ov = AppState.adminOverview;
         if (!ov) return `<div class="panel-card">Loading governance data...</div>`;
         const k = ov.kpis;
+        const allShops = ov.shops || [];
+        const allProducts = AppState.adminProducts || [];
+        const allUsers = AppState.adminUsers || [];
 
         let tabContent = '';
         if (AppState.adminTab === 'shops') {
+            const sq = (AppState.adminShopSearch || '').trim().toLowerCase();
+            const filteredShops = allShops.filter(
+                (s) =>
+                    !sq ||
+                    (s.name || '').toLowerCase().includes(sq) ||
+                    (s.origin || '').toLowerCase().includes(sq) ||
+                    (s.ownerName || '').toLowerCase().includes(sq) ||
+                    (s.categoryName || '').toLowerCase().includes(sq)
+            );
             tabContent = `
                 <div class="panel-card">
-                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">All Registered Shops (${ov.shops.length})</h3>
-                    <div style="display:flex; flex-direction:column; gap:12px;">
-                        ${ov.shops
-                            .map(
-                                (s) => `
-                            <div class="order-card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
-                                <div>
-                                    <strong style="color:#fff6ed;">${esc(s.name)}</strong>
-                                    <div style="font-size:12px; color:#9ca3af;">
-                                        ${esc(s.categoryName)} &bull; ${esc(s.origin)} &bull; Owner: ${esc(s.ownerName)} &bull;
-                                        WhatsApp: <span style="color:#25d366;">${esc(s.whatsappNumber)}</span> &bull;
-                                        Status: <strong style="color:#dec79f;">${esc(s.status)}</strong>
+                    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px;">
+                        <div>
+                            <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">All Registered Shops (${filteredShops.length})</h3>
+                            <p style="font-size:12px; color:#9ca3af;">Verify, edit, suspend, or permanently delete any shop across the marketplace.</p>
+                        </div>
+                        <input id="admin-shop-search" type="text" class="luxury-input" placeholder="Search shops, city, owner..." value="${esc(AppState.adminShopSearch)}" oninput="AppState.adminShopSearch=this.value; renderMarketplaceView();">
+                    </div>
+                    ${
+                        filteredShops.length === 0
+                            ? `<p style="color:#9ca3af; padding:16px 0;">No shops match your search.</p>`
+                            : `
+                        <div style="display:flex; flex-direction:column; gap:12px;">
+                            ${filteredShops
+                                .map(
+                                    (s) => `
+                                <div class="order-card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px;">
+                                    <div style="display:flex; gap:14px; align-items:center; flex:1; min-width:240px;">
+                                        <img src="${esc(s.banner)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(s.name)}" style="width:62px; height:62px; border-radius:12px; object-fit:cover; border:1px solid rgba(197,159,93,0.28);">
+                                        <div>
+                                            <strong style="color:#fff6ed; font-size:16px;">${esc(s.name)}</strong>
+                                            <span class="wa-badge ${s.status === 'VERIFIED' ? 'sent' : s.status === 'SUSPENDED' ? 'failed' : 'ready'}" style="margin-left:8px;">${esc(s.status)}</span>
+                                            <div style="font-size:12px; color:#9ca3af; margin-top:4px;">
+                                                ${esc(s.categoryName || 'Uncategorized')} &bull; ${esc(s.origin)} &bull; ${s.productCount || 0} Piece${s.productCount === 1 ? '' : 's'}
+                                            </div>
+                                            <div style="font-size:12px; color:#9ca3af; margin-top:2px;">
+                                                Owner: <span style="color:#d1d5db;">${esc(s.ownerName || 'N/A')}</span> (${esc(s.ownerEmail || '')}) &bull;
+                                                WhatsApp: <span style="color:#25d366;">${esc(s.whatsappNumber || 'N/A')}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div style="display:flex; gap:7px; flex-wrap:wrap;">
+                                        <button type="button" class="filter-pill ${s.status === 'VERIFIED' ? 'active' : ''}" onclick="adminSetShopStatus('${esc(s.id)}', 'VERIFIED')">Verify</button>
+                                        <button type="button" class="filter-pill ${s.status === 'SUSPENDED' ? 'active' : ''}" onclick="adminSetShopStatus('${esc(s.id)}', 'SUSPENDED')">Suspend</button>
+                                        <button type="button" class="filter-pill" style="border-color:var(--border-gold); color:var(--gold-bright);" onclick="openAdminEditShopModal('${esc(s.id)}')">Edit Shop</button>
+                                        <button type="button" class="filter-pill" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;" onclick="adminDeleteShop('${esc(s.id)}', '${esc(s.name)}', ${s.productCount || 0})">Delete</button>
                                     </div>
                                 </div>
-                                <div style="display:flex; gap:8px;">
-                                    <button type="button" class="filter-pill" onclick="adminSetShopStatus('${esc(s.id)}', 'VERIFIED')">Verify</button>
-                                    <button type="button" class="filter-pill" onclick="adminSetShopStatus('${esc(s.id)}', 'PENDING_REVIEW')">Pending</button>
-                                    <button type="button" class="filter-pill" style="color:#fca5a5;" onclick="adminSetShopStatus('${esc(s.id)}', 'SUSPENDED')">Suspend</button>
-                                </div>
-                            </div>
-                        `
-                            )
-                            .join('')}
+                            `
+                                )
+                                .join('')}
+                        </div>
+                    `
+                    }
+                </div>
+            `;
+        } else if (AppState.adminTab === 'products') {
+            const pq = (AppState.adminProductSearch || '').trim().toLowerCase();
+            const filteredProducts = allProducts.filter((p) => {
+                const matchShop = !AppState.adminProductShopFilter || p.shopId === AppState.adminProductShopFilter;
+                const matchStatus = AppState.adminProductStatusFilter === 'ALL' || p.status === AppState.adminProductStatusFilter;
+                const matchQ =
+                    !pq ||
+                    (p.title || '').toLowerCase().includes(pq) ||
+                    (p.shopName || '').toLowerCase().includes(pq) ||
+                    (p.metal || '').toLowerCase().includes(pq) ||
+                    (p.hallmark || '').toLowerCase().includes(pq);
+                return matchShop && matchStatus && matchQ;
+            });
+
+            tabContent = `
+                <div class="panel-card">
+                    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px;">
+                        <div>
+                            <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">All Products Across All Shops (${filteredProducts.length})</h3>
+                            <p style="font-size:12px; color:#9ca3af;">Edit pricing, stock, shop assignment, moderation status, or permanently delete any product.</p>
+                        </div>
+                        <div class="filter-inputs">
+                            <input id="admin-product-search" type="text" class="luxury-input" placeholder="Search title, shop, hallmark..." value="${esc(AppState.adminProductSearch)}" oninput="AppState.adminProductSearch=this.value; renderMarketplaceView();">
+                            <select class="luxury-select" onchange="AppState.adminProductShopFilter=this.value; renderMarketplaceView();">
+                                <option value="">All Shops</option>
+                                ${allShops
+                                    .map(
+                                        (s) =>
+                                            `<option value="${esc(s.id)}" ${AppState.adminProductShopFilter === s.id ? 'selected' : ''}>${esc(s.name)}</option>`
+                                    )
+                                    .join('')}
+                            </select>
+                            <select class="luxury-select" onchange="AppState.adminProductStatusFilter=this.value; renderMarketplaceView();">
+                                <option value="ALL" ${AppState.adminProductStatusFilter === 'ALL' ? 'selected' : ''}>All Statuses</option>
+                                <option value="APPROVED" ${AppState.adminProductStatusFilter === 'APPROVED' ? 'selected' : ''}>APPROVED</option>
+                                <option value="FLAGGED" ${AppState.adminProductStatusFilter === 'FLAGGED' ? 'selected' : ''}>FLAGGED</option>
+                                <option value="DELISTED" ${AppState.adminProductStatusFilter === 'DELISTED' ? 'selected' : ''}>DELISTED</option>
+                            </select>
+                        </div>
                     </div>
+
+                    ${
+                        filteredProducts.length === 0
+                            ? `<p style="color:#9ca3af; padding:16px 0;">No products match your filters.</p>`
+                            : `
+                        <div style="display:flex; flex-direction:column; gap:10px;">
+                            ${filteredProducts
+                                .map(
+                                    (p) => `
+                                <div class="order-card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px;">
+                                    <div style="display:flex; gap:14px; align-items:center; flex:1; min-width:240px;">
+                                        <img src="${esc(p.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(p.title)}" style="width:60px; height:60px; border-radius:12px; object-fit:cover;">
+                                        <div>
+                                            <strong style="color:#fff6ed; font-size:15px;">${esc(p.title)}</strong>
+                                            <span class="wa-badge ${p.status === 'APPROVED' ? 'sent' : p.status === 'DELISTED' ? 'failed' : 'ready'}" style="margin-left:8px;">${esc(p.status)}</span>
+                                            <div style="font-size:12px; color:#9ca3af; margin-top:3px;">
+                                                Shop: <strong style="color:#dec79f;">${esc(p.shopName || 'Unassigned')}</strong> &bull;
+                                                ${esc(p.categoryName || 'Uncategorized')} &bull; ${esc(p.metal)} &bull; ${esc(p.carat)}
+                                            </div>
+                                            <div style="font-size:12px; color:#d1d5db; margin-top:2px;">
+                                                <strong style="color:#dec79f;">${formatMoney(p.price)}</strong> &bull;
+                                                Stock: <strong>${p.stock}</strong> &bull; Hallmark: ${esc(p.hallmark)}
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                        <button type="button" class="filter-pill" style="border-color:var(--border-gold); color:var(--gold-bright);" onclick="openAdminEditProductModal('${esc(p.id)}')">Edit Product</button>
+                                        <button type="button" class="filter-pill" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;" onclick="adminDeleteProduct('${esc(p.id)}', '${esc(p.title)}')">Delete</button>
+                                    </div>
+                                </div>
+                            `
+                                )
+                                .join('')}
+                        </div>
+                    `
+                    }
                 </div>
             `;
         } else if (AppState.adminTab === 'categories') {
             tabContent = `
                 <div class="panel-card">
                     <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Create Category in MongoDB</h3>
-                    <form onsubmit="event.preventDefault(); adminCreateCategory(this);" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
+                    <form onsubmit="event.preventDefault(); adminCreateCategory(this);" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
                         <div><label class="field-label">Name *</label><input type="text" name="name" required placeholder="Watches" class="luxury-input" style="width:100%;"></div>
                         <div><label class="field-label">Type *</label><select name="type" class="luxury-select" style="width:100%;"><option value="PRODUCT">Product Category</option><option value="SHOP">Shop Category</option></select></div>
                         <div><label class="field-label">Display Label</label><input type="text" name="label" placeholder="Haute Horlogerie" class="luxury-input" style="width:100%;"></div>
@@ -2506,13 +3170,21 @@
                         ${AppState.adminCategories
                             .map(
                                 (c) => `
-                            <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-                                <div>
-                                    <strong style="color:#fff6ed;">${esc(c.name)}</strong>
-                                    <span class="filter-pill" style="margin-left:8px; padding:3px 9px;">${esc(c.type)}</span>
-                                    <div style="font-size:12px; color:#9ca3af; margin-top:4px;">${esc(c.label)} &bull; ${c.itemCount || 0} linked &bull; ${c.isActive ? 'Active' : 'Archived'}</div>
+                            <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+                                <div style="display:flex; gap:12px; align-items:center;">
+                                    <img src="${esc(c.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(c.name)}" style="width:48px; height:48px; border-radius:10px; object-fit:cover;">
+                                    <div>
+                                        <strong style="color:#fff6ed;">${esc(c.name)}</strong>
+                                        <span class="filter-pill" style="margin-left:8px; padding:3px 9px;">${esc(c.type)}</span>
+                                        <span class="wa-badge ${c.isActive ? 'sent' : 'ready'}" style="margin-left:6px;">${c.isActive ? 'Active' : 'Archived'}</span>
+                                        <div style="font-size:12px; color:#9ca3af; margin-top:4px;">${esc(c.label)} &bull; ${c.itemCount || 0} linked &bull; Order: ${c.sortOrder ?? 0}</div>
+                                    </div>
                                 </div>
-                                <button type="button" class="filter-pill" onclick="adminToggleCategory('${esc(c.id)}', ${!c.isActive})">${c.isActive ? 'Archive' : 'Restore'}</button>
+                                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                    <button type="button" class="filter-pill" style="border-color:var(--border-gold); color:var(--gold-bright);" onclick="openAdminEditCategoryModal('${esc(c.id)}')">Edit</button>
+                                    <button type="button" class="filter-pill" onclick="adminToggleCategory('${esc(c.id)}', ${!c.isActive})">${c.isActive ? 'Archive' : 'Restore'}</button>
+                                    <button type="button" class="filter-pill" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;" onclick="openAdminDeleteCategoryModal('${esc(c.id)}')">Delete</button>
+                                </div>
                             </div>
                         `
                             )
@@ -2521,31 +3193,105 @@
                 </div>
             `;
         } else if (AppState.adminTab === 'users') {
+            const uq = (AppState.adminUserSearch || '').trim().toLowerCase();
+            const filteredUsers = allUsers.filter((u) => {
+                const matchRole = AppState.adminUserRoleFilter === 'ALL' || u.role === AppState.adminUserRoleFilter;
+                const matchStatus = AppState.adminUserStatusFilter === 'ALL' || u.status === AppState.adminUserStatusFilter;
+                const matchQ =
+                    !uq ||
+                    (u.name || '').toLowerCase().includes(uq) ||
+                    (u.email || '').toLowerCase().includes(uq) ||
+                    (u.whatsappNumber || '').toLowerCase().includes(uq) ||
+                    (u.shopName || '').toLowerCase().includes(uq);
+                return matchRole && matchStatus && matchQ;
+            });
+
             tabContent = `
                 <div class="panel-card">
-                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">All Users in MongoDB (${AppState.adminUsers.length})</h3>
-                    <div style="display:flex; flex-direction:column; gap:10px;">
-                        ${AppState.adminUsers
-                            .map(
-                                (u) => `
-                            <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-                                <div>
-                                    <strong style="color:#fff6ed;">${esc(u.name)}</strong>
-                                    <span class="filter-pill active" style="margin-left:8px; padding:3px 9px;">${esc(u.role)}</span>
-                                    <div style="font-size:12px; color:#9ca3af; margin-top:4px;">
-                                        ${esc(u.email)} ${u.whatsappNumber ? `&bull; <span style="color:#25d366;">WA: ${esc(u.whatsappNumber)}</span>` : ''} &bull; Status: ${esc(u.status)}
-                                    </div>
-                                </div>
-                                ${
-                                    u.id !== AppState.user.id
-                                        ? `<button type="button" class="filter-pill" onclick="adminSetUserStatus('${esc(u.id)}', '${u.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE'}')">${u.status === 'ACTIVE' ? 'Suspend' : 'Activate'}</button>`
-                                        : '<span style="font-size:11px; color:#9ca3af;">Current Session</span>'
-                                }
-                            </div>
-                        `
-                            )
-                            .join('')}
+                    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px;">
+                        <div>
+                            <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">User Management System (${filteredUsers.length} / ${allUsers.length})</h3>
+                            <p style="font-size:12px; color:#9ca3af;">Manage Buyers, Sellers, and Admins — promote any user to Admin, create new Admins, edit profiles, Ban/Unban, or permanently Delete.</p>
+                        </div>
+                        <button type="button" class="btn-gold" onclick="openAdminCreateUserModal()">+ Create Admin / User</button>
                     </div>
+
+                    <div class="filter-toolbar" style="margin-bottom:20px;">
+                        <div class="pill-group">
+                            ${[
+                                ['ALL', `All (${allUsers.length})`],
+                                ['BUYER', `Buyers (${k.buyersCount || 0})`],
+                                ['SELLER', `Sellers (${k.sellersCount || 0})`],
+                                ['ADMIN', `Admins (${k.adminsCount || 0})`]
+                            ]
+                                .map(
+                                    ([val, lbl]) => `
+                                <button type="button" class="filter-pill ${AppState.adminUserRoleFilter === val ? 'active' : ''}" onclick="AppState.adminUserRoleFilter='${val}'; renderMarketplaceView();">${lbl}</button>
+                            `
+                                )
+                                .join('')}
+                        </div>
+                        <div class="filter-inputs">
+                            <input id="admin-user-search" type="text" class="luxury-input" placeholder="Search name, email, shop, WA..." value="${esc(AppState.adminUserSearch)}" oninput="AppState.adminUserSearch=this.value; renderMarketplaceView();">
+                            <select class="luxury-select" onchange="AppState.adminUserStatusFilter=this.value; renderMarketplaceView();">
+                                <option value="ALL" ${AppState.adminUserStatusFilter === 'ALL' ? 'selected' : ''}>All Statuses</option>
+                                <option value="ACTIVE" ${AppState.adminUserStatusFilter === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
+                                <option value="BANNED" ${AppState.adminUserStatusFilter === 'BANNED' ? 'selected' : ''}>BANNED</option>
+                                <option value="SUSPENDED" ${AppState.adminUserStatusFilter === 'SUSPENDED' ? 'selected' : ''}>SUSPENDED</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    ${
+                        filteredUsers.length === 0
+                            ? `<p style="color:#9ca3af; padding:16px 0;">No users match your filters.</p>`
+                            : `
+                        <div style="display:flex; flex-direction:column; gap:10px;">
+                            ${filteredUsers
+                                .map((u) => {
+                                    const isSelf = u.id === AppState.user.id;
+                                    const statusCls = u.status === 'ACTIVE' ? 'sent' : u.status === 'BANNED' ? 'failed' : 'ready';
+                                    return `
+                                    <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; ${u.status === 'BANNED' ? 'border-color:rgba(239,68,68,0.45);' : ''}">
+                                        <div style="flex:1; min-width:240px;">
+                                            <strong style="color:#fff6ed; font-size:15px;">${esc(u.name)}</strong>
+                                            <span class="filter-pill active" style="margin-left:8px; padding:3px 9px;">${esc(u.role)}</span>
+                                            <span class="wa-badge ${statusCls}" style="margin-left:6px;">${esc(u.status)}</span>
+                                            <div style="font-size:12px; color:#9ca3af; margin-top:4px;">
+                                                ${esc(u.email)}
+                                                ${u.whatsappNumber ? ` &bull; <span style="color:#25d366;">WA: ${esc(u.whatsappNumber)}</span>` : ''}
+                                                ${u.shopName ? ` &bull; Shop: <strong style="color:#dec79f;">${esc(u.shopName)}</strong>` : ''}
+                                            </div>
+                                            ${u.status === 'BANNED' && u.banReason ? `<div style="font-size:11px; color:#fca5a5; margin-top:4px;">Ban Reason: ${esc(u.banReason)}</div>` : ''}
+                                        </div>
+                                        <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+                                            ${
+                                                isSelf
+                                                    ? `<button type="button" class="filter-pill" onclick="openAdminEditUserModal('${esc(u.id)}')">Edit Self</button>
+                                                       <span style="font-size:11px; color:#9ca3af;">Current Session</span>`
+                                                    : `
+                                                    ${
+                                                        u.role !== 'ADMIN'
+                                                            ? `<button type="button" class="filter-pill" style="border-color:rgba(197,159,93,0.55); color:#dec79f;" onclick="adminChangeUserRole('${esc(u.id)}', '${esc(u.name)}', 'ADMIN')">Make Admin</button>`
+                                                            : `<button type="button" class="filter-pill" onclick="adminChangeUserRole('${esc(u.id)}', '${esc(u.name)}', 'BUYER')">Demote to Buyer</button>`
+                                                    }
+                                                    <button type="button" class="filter-pill" onclick="openAdminEditUserModal('${esc(u.id)}')">Edit</button>
+                                                    ${
+                                                        u.status === 'BANNED'
+                                                            ? `<button type="button" class="filter-pill" style="border-color:rgba(37,211,102,0.5); color:#86efac;" onclick="adminSetUserStatus('${esc(u.id)}', 'ACTIVE')">Unban</button>`
+                                                            : `<button type="button" class="filter-pill" style="border-color:rgba(245,158,11,0.55); color:#fde68a;" onclick="openAdminBanUserModal('${esc(u.id)}', '${esc(u.name)}')">Ban</button>`
+                                                    }
+                                                    <button type="button" class="filter-pill" style="border-color:rgba(239,68,68,0.5); color:#fca5a5;" onclick="adminDeleteUser('${esc(u.id)}', '${esc(u.name)}', '${esc(u.shopName || '')}')">Delete</button>
+                                                `
+                                            }
+                                        </div>
+                                    </div>
+                                `;
+                                })
+                                .join('')}
+                        </div>
+                    `
+                    }
                 </div>
             `;
         } else if (AppState.adminTab === 'orders') {
@@ -2588,7 +3334,8 @@
                         <div><button type="submit" class="btn-gold">Save Settings</button></div>
                     </form>
                 </div>
-                <div class="panel-card">
+                ${renderAccountSecurityForms(AppState.user)}
+                <div class="panel-card" style="margin-top:20px;">
                     <h3 style="font-family:'Italiana',serif; font-size:24px; color:#fff6ed; margin-bottom:12px;">Recent Audit Logs</h3>
                     <div style="display:flex; flex-direction:column; gap:8px; font-size:12px;">
                         ${(ov.recentLogs || [])
@@ -2609,15 +3356,20 @@
         return `
             <div class="kpi-grid">
                 <div class="kpi-card"><div class="field-label">Platform GMV</div><strong style="font-size:22px; color:#dec79f;">${formatMoney(k.gmv)}</strong></div>
-                <div class="kpi-card"><div class="field-label">Users (Buyers / Sellers)</div><strong style="font-size:22px; color:#fff6ed;">${k.usersCount} (${k.buyersCount}B / ${k.sellersCount}S)</strong></div>
+                <div class="kpi-card">
+                    <div class="field-label">Users (B / S / A)</div>
+                    <strong style="font-size:20px; color:#fff6ed;">${k.usersCount} (${k.buyersCount}B / ${k.sellersCount}S / ${k.adminsCount || 1}A)</strong>
+                    ${k.bannedUsersCount ? `<div style="font-size:11px; color:#fca5a5; margin-top:3px;">${k.bannedUsersCount} Banned</div>` : ''}
+                </div>
                 <div class="kpi-card"><div class="field-label">Shops (Verified / Total)</div><strong style="font-size:22px; color:#fff6ed;">${k.verifiedShops} / ${k.totalShops}</strong></div>
                 <div class="kpi-card"><div class="field-label">Products / Categories</div><strong style="font-size:22px; color:#dec79f;">${k.productsCount} / ${k.categoriesCount}</strong></div>
             </div>
 
             <div class="portal-tabs">
-                <button type="button" class="filter-pill ${AppState.adminTab === 'shops' ? 'active' : ''}" onclick="AppState.adminTab='shops'; renderMarketplaceView();">Shops (${ov.shops.length})</button>
+                <button type="button" class="filter-pill ${AppState.adminTab === 'shops' ? 'active' : ''}" onclick="AppState.adminTab='shops'; renderMarketplaceView();">Shops (${allShops.length})</button>
+                <button type="button" class="filter-pill ${AppState.adminTab === 'products' ? 'active' : ''}" onclick="AppState.adminTab='products'; renderMarketplaceView();">Products (${allProducts.length})</button>
                 <button type="button" class="filter-pill ${AppState.adminTab === 'categories' ? 'active' : ''}" onclick="AppState.adminTab='categories'; renderMarketplaceView();">Categories (${AppState.adminCategories.length})</button>
-                <button type="button" class="filter-pill ${AppState.adminTab === 'users' ? 'active' : ''}" onclick="AppState.adminTab='users'; renderMarketplaceView();">Users (${AppState.adminUsers.length})</button>
+                <button type="button" class="filter-pill ${AppState.adminTab === 'users' ? 'active' : ''}" onclick="AppState.adminTab='users'; renderMarketplaceView();">Users (${allUsers.length})</button>
                 <button type="button" class="filter-pill ${AppState.adminTab === 'orders' ? 'active' : ''}" onclick="AppState.adminTab='orders'; renderMarketplaceView();">Orders (${AppState.adminOrders.length})</button>
                 <button type="button" class="filter-pill ${AppState.adminTab === 'settings' ? 'active' : ''}" onclick="AppState.adminTab='settings'; renderMarketplaceView();">Settings &amp; Audit</button>
             </div>

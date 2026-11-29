@@ -242,6 +242,7 @@ router.patch(
         const {
             title,
             categoryId,
+            shopId,
             price,
             metal,
             carat,
@@ -258,9 +259,16 @@ router.patch(
         }
         if (categoryId !== undefined) {
             if (!isValidObjectId(categoryId)) throw new HttpError(400, 'Invalid category ID.');
-            const cat = await Category.findOne({ _id: categoryId, type: CATEGORY_TYPES.PRODUCT, isActive: true });
+            const cat = await Category.findOne({ _id: categoryId, type: CATEGORY_TYPES.PRODUCT });
             if (!cat) throw new HttpError(400, 'Category not found.');
             product.categoryId = cat._id;
+        }
+        if (shopId !== undefined && isAdmin) {
+            if (!isValidObjectId(shopId)) throw new HttpError(400, 'Invalid shop ID.');
+            const targetShop = await Shop.findById(shopId);
+            if (!targetShop) throw new HttpError(404, 'Target shop not found.');
+            product.shopId = targetShop._id;
+            product.sellerId = targetShop.ownerId;
         }
         if (price !== undefined) {
             const p = Number(price);
@@ -287,6 +295,18 @@ router.patch(
         await product.save();
         await product.populate('shopId', 'name slug origin status');
         await product.populate('categoryId', 'name slug label');
+
+        if (isAdmin) {
+            await recordAudit({
+                actor: req.user,
+                action: 'ADMIN_PRODUCT_UPDATED',
+                targetType: 'Product',
+                targetId: product._id,
+                targetLabel: product.title,
+                details: `Status: ${product.status}, Price: $${product.price}, Stock: ${product.stock}`,
+                ipAddress: req.ip
+            });
+        }
 
         return res.json({
             message: 'Product updated.',
