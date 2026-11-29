@@ -23,9 +23,17 @@ function formatMoney(amount) {
 }
 
 function formatPaymentMethod(method) {
-    if (method === 'BANK_WIRE') return 'Private Bank Wire';
+    if (method === 'BANK_WIRE') return 'Bank Wire';
     if (method === 'CASH_ON_DELIVERY') return 'Cash on Delivery';
-    return 'Card Payment (Buyer Protected)';
+    return 'Card Payment';
+}
+
+function toAsciiDisplayName(name) {
+    return String(name || 'Eternelle Gems')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/["<>]/g, '')
+        .trim() || 'Eternelle Gems';
 }
 
 function isSmtpConfigured() {
@@ -128,7 +136,12 @@ async function getTransporter() {
     );
 }
 
-function renderEmailShell({ eyebrow, title, subtitle, bodyHtml, footerNote }) {
+/**
+ * Clean, lightweight, light-mode transactional receipt layout.
+ * High text-to-HTML ratio and clean styling significantly improve Gmail Primary Inbox placement
+ * compared to heavy dark-background marketing HTML templates.
+ */
+function renderEmailShell({ title, subtitle, bodyHtml, footerNote }) {
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -136,30 +149,30 @@ function renderEmailShell({ eyebrow, title, subtitle, bodyHtml, footerNote }) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(title)}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#0b0b0e;color:#f5f0e6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#0b0b0e;padding:28px 14px;">
+<body style="margin:0;padding:0;background-color:#f6f4ef;color:#1f2937;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f6f4ef;padding:24px 12px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background-color:#141419;border:1px solid rgba(212,175,55,0.28);border-radius:16px;overflow:hidden;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border:1px solid #e5dfd3;border-radius:10px;">
           <tr>
-            <td style="padding:26px 28px 20px;border-bottom:1px solid rgba(212,175,55,0.18);background:linear-gradient(135deg,#18151d 0%,#121217 100%);">
-              <div style="font-size:11px;letter-spacing:3px;text-transform:uppercase;color:#d4af37;font-weight:700;margin-bottom:8px;">
-                ${escapeHtml(eyebrow || 'ÉTERNELLE GEMS')}
+            <td style="padding:24px 28px 18px;border-bottom:2px solid #c59f5d;">
+              <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#8e6933;font-weight:700;margin-bottom:6px;">
+                Eternelle Gems
               </div>
-              <h1 style="margin:0;font-size:24px;line-height:1.25;color:#ffffff;font-weight:600;">
+              <h1 style="margin:0;font-size:21px;line-height:1.3;color:#111827;font-weight:600;">
                 ${escapeHtml(title)}
               </h1>
-              ${subtitle ? `<p style="margin:8px 0 0;font-size:14px;line-height:1.5;color:#bfb8aa;">${escapeHtml(subtitle)}</p>` : ''}
+              ${subtitle ? `<p style="margin:6px 0 0;font-size:13px;line-height:1.5;color:#6b7280;">${escapeHtml(subtitle)}</p>` : ''}
             </td>
           </tr>
           <tr>
-            <td style="padding:26px 28px;font-size:14px;line-height:1.65;color:#e8e2d7;">
+            <td style="padding:24px 28px;font-size:14px;line-height:1.6;color:#1f2937;">
               ${bodyHtml}
             </td>
           </tr>
           <tr>
-            <td style="padding:18px 28px 24px;border-top:1px solid rgba(255,255,255,0.08);background-color:#101014;font-size:12px;line-height:1.6;color:#938c7e;">
-              ${footerNote || 'Thank you for choosing Éternelle Gems — Fine Jewelry &amp; Gemstone Marketplace.'}
+            <td style="padding:16px 28px 20px;border-top:1px solid #ece8df;background-color:#faf9f6;font-size:12px;line-height:1.55;color:#6b7280;">
+              ${footerNote || 'Eternelle Gems — Fine Jewelry & Gemstone Marketplace. Reply to this email if you need assistance.'}
             </td>
           </tr>
         </table>
@@ -170,7 +183,7 @@ function renderEmailShell({ eyebrow, title, subtitle, bodyHtml, footerNote }) {
 </html>`;
 }
 
-async function sendMail({ to, subject, html, text }) {
+async function sendMail({ to, subject, html, text, replyTo }) {
     const recipientEmail = String(to || '').trim().toLowerCase();
     if (!recipientEmail) {
         return {
@@ -187,14 +200,24 @@ async function sendMail({ to, subject, html, text }) {
 
     try {
         const { transporter, provider, fromAddress } = await getTransporter();
-        const fromName = (config.email.fromName || 'Éternelle Gems').replace(/"/g, '');
-        const info = await transporter.sendMail({
-            from: `"${fromName}" <${fromAddress}>`,
+        const safeFromName = toAsciiDisplayName(config.email.fromName);
+
+        const mailOptions = {
+            from: {
+                name: safeFromName,
+                address: fromAddress
+            },
+            replyTo: replyTo || fromAddress,
             to: recipientEmail,
             subject,
             text,
-            html
-        });
+            html,
+            headers: {
+                'X-Auto-Response-Suppress': 'OOF, AutoReply'
+            }
+        };
+
+        const info = await transporter.sendMail(mailOptions);
 
         const previewUrl =
             provider === 'ETHEREAL_DEV' ? nodemailer.getTestMessageUrl(info) || '' : '';
@@ -224,40 +247,38 @@ async function sendMail({ to, subject, html, text }) {
 }
 
 async function sendVerificationCodeEmail({ name, email, role, code, expiresInMinutes = 10 }) {
-    const roleLabel = role === 'SELLER' ? 'Seller / Boutique Account' : 'Buyer Account';
-    const subject = `Your Éternelle Gems Verification Code: ${code}`;
+    const roleLabel = role === 'SELLER' ? 'Seller account' : 'Buyer account';
+    const subject = `Your Eternelle Gems verification code is ${code}`;
 
     const text = [
-        `ÉTERNELLE GEMS — EMAIL VERIFICATION`,
-        ``,
         `Hello ${name},`,
-        `Please enter the 6-digit verification code below to verify your email and finish creating your ${roleLabel}:`,
         ``,
-        `VERIFICATION CODE: ${code}`,
+        `Use the 6-digit verification code below to confirm your email and finish creating your ${roleLabel} on Eternelle Gems:`,
+        ``,
+        `Verification Code: ${code}`,
         ``,
         `This code expires in ${expiresInMinutes} minutes.`,
-        `Your account will only be created once you enter this verification code.`,
+        `Your account is created only after you enter this code. Once verified, you can sign in with your email and password.`,
         ``,
-        `If you did not request this code, you can safely ignore this email.`
+        `If you did not request this code, you can safely ignore this message.`
     ].join('\n');
 
     const bodyHtml = `
-      <p style="margin:0 0 16px;">Hello <strong>${escapeHtml(name)}</strong>,</p>
-      <p style="margin:0 0 20px;">Use the verification code below to confirm your email address and complete creating your <strong>${escapeHtml(roleLabel)}</strong> on Éternelle Gems.</p>
-      <div style="margin:22px 0;padding:22px 18px;text-align:center;background-color:#1c1a15;border:1px solid rgba(212,175,55,0.45);border-radius:12px;">
-        <div style="font-size:11px;letter-spacing:2.4px;text-transform:uppercase;color:#d4af37;margin-bottom:10px;">6-Digit Verification Code</div>
-        <div style="font-size:36px;font-weight:700;letter-spacing:10px;color:#ffffff;font-family:'Courier New',Courier,monospace;">${escapeHtml(code)}</div>
+      <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(name)}</strong>,</p>
+      <p style="margin:0 0 18px;">Use the verification code below to confirm your email address and finish creating your <strong>${escapeHtml(roleLabel)}</strong> on Eternelle Gems.</p>
+      <div style="margin:20px 0;padding:18px;text-align:center;background-color:#faf8f3;border:1px solid #d6c39b;border-radius:8px;">
+        <div style="font-size:11px;letter-spacing:1.8px;text-transform:uppercase;color:#8e6933;margin-bottom:8px;">Verification Code</div>
+        <div style="font-size:32px;font-weight:700;letter-spacing:8px;color:#111827;font-family:'Courier New',Courier,monospace;">${escapeHtml(code)}</div>
       </div>
-      <p style="margin:0 0 12px;color:#bfb8aa;">This code will expire in <strong style="color:#ffffff;">${expiresInMinutes} minutes</strong>.</p>
-      <p style="margin:0;color:#9c9587;font-size:13px;">Your account is only created after you verify this code. Once verified, you can sign in with your email and password.</p>
+      <p style="margin:0 0 10px;color:#374151;">This code expires in <strong>${expiresInMinutes} minutes</strong>.</p>
+      <p style="margin:0;color:#6b7280;font-size:13px;">Your account is only created after you enter this code. Once verified, you can sign in anytime.</p>
     `;
 
     const html = renderEmailShell({
-        eyebrow: 'ÉTERNELLE GEMS • ACCOUNT VERIFICATION',
-        title: 'Verify Your Email Address',
-        subtitle: `Complete registration for your ${roleLabel}`,
+        title: 'Verify your email address',
+        subtitle: `Account verification for ${roleLabel}`,
         bodyHtml,
-        footerNote: 'If you did not request an Éternelle Gems account, no action is required and no account has been created.'
+        footerNote: 'If you did not request an Eternelle Gems account, no action is needed.'
     });
 
     return sendMail({ to: email, subject, html, text });
@@ -266,29 +287,29 @@ async function sendVerificationCodeEmail({ name, email, role, code, expiresInMin
 function buildItemsTableHtml(items, includeShopName = false) {
     const rows = items
         .map((item) => {
-            const metaParts = [item.metal, item.carat].filter(Boolean).join(' • ');
+            const metaParts = [item.metal, item.carat].filter(Boolean).join(' - ');
             const lineTotal = Number(item.price || 0) * Number(item.qty || 1);
             return `
               <tr>
-                <td style="padding:11px 10px;border-bottom:1px solid rgba(255,255,255,0.08);color:#ffffff;">
+                <td style="padding:10px 8px;border-bottom:1px solid #ece8df;color:#111827;">
                   <div style="font-weight:600;">${escapeHtml(item.title)}</div>
-                  ${includeShopName && item.shopName ? `<div style="font-size:12px;color:#d4af37;margin-top:2px;">Boutique: ${escapeHtml(item.shopName)}</div>` : ''}
-                  ${metaParts ? `<div style="font-size:12px;color:#9e978a;margin-top:2px;">${escapeHtml(metaParts)}</div>` : ''}
+                  ${includeShopName && item.shopName ? `<div style="font-size:12px;color:#8e6933;margin-top:2px;">Shop: ${escapeHtml(item.shopName)}</div>` : ''}
+                  ${metaParts ? `<div style="font-size:12px;color:#6b7280;margin-top:2px;">${escapeHtml(metaParts)}</div>` : ''}
                 </td>
-                <td align="center" style="padding:11px 10px;border-bottom:1px solid rgba(255,255,255,0.08);color:#d7d0c3;">${Number(item.qty || 1)}</td>
-                <td align="right" style="padding:11px 10px;border-bottom:1px solid rgba(255,255,255,0.08);color:#f3ead7;font-weight:600;">${formatMoney(lineTotal)}</td>
+                <td align="center" style="padding:10px 8px;border-bottom:1px solid #ece8df;color:#374151;">${Number(item.qty || 1)}</td>
+                <td align="right" style="padding:10px 8px;border-bottom:1px solid #ece8df;color:#111827;font-weight:600;">${formatMoney(lineTotal)}</td>
               </tr>
             `;
         })
         .join('');
 
     return `
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;margin:16px 0;background-color:#101015;border:1px solid rgba(255,255,255,0.08);border-radius:10px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;margin:14px 0;border:1px solid #ece8df;border-radius:6px;">
         <thead>
-          <tr style="background-color:rgba(212,175,55,0.1);">
-            <th align="left" style="padding:10px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#d4af37;">Item</th>
-            <th align="center" style="padding:10px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#d4af37;">Qty</th>
-            <th align="right" style="padding:10px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#d4af37;">Amount</th>
+          <tr style="background-color:#faf8f3;">
+            <th align="left" style="padding:9px 8px;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#6b7280;border-bottom:1px solid #e5dfd3;">Item</th>
+            <th align="center" style="padding:9px 8px;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#6b7280;border-bottom:1px solid #e5dfd3;">Qty</th>
+            <th align="right" style="padding:9px 8px;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#6b7280;border-bottom:1px solid #e5dfd3;">Subtotal</th>
           </tr>
         </thead>
         <tbody>${rows}</tbody>
@@ -310,101 +331,101 @@ async function sendBuyerOrderConfirmationEmail({ order, shopOrders = [] }) {
     );
 
     const paymentLabel = formatPaymentMethod(order.paymentMethod);
-    const placedDate = new Date(order.createdAt || Date.now()).toLocaleString('en-US', {
-        dateStyle: 'medium',
-        timeStyle: 'short'
+    const placedDate = new Date(order.createdAt || Date.now()).toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric'
     });
 
-    const subject = `Order Confirmed — ${order.orderNumber} | Éternelle Gems`;
+    const subject = `Your Eternelle Gems order ${order.orderNumber} is confirmed`;
 
     const textItems = allItems
         .map(
             (i) =>
-                `- ${i.qty}x ${i.title}${i.shopName ? ` (${i.shopName})` : ''} — ${formatMoney(Number(i.price) * Number(i.qty))}`
+                `- ${i.qty}x ${i.title}${i.shopName ? ` (${i.shopName})` : ''} - ${formatMoney(Number(i.price) * Number(i.qty))}`
         )
         .join('\n');
 
     const text = [
-        `ÉTERNELLE GEMS — ORDER CONFIRMATION`,
-        ``,
         `Hello ${order.buyerName},`,
-        `Thank you for your order! Your purchase has been confirmed and sent to the boutique(s) for insured fulfillment.`,
+        ``,
+        `Thank you for your order with Eternelle Gems. We have received your order and notified ${boutiqueNames.length > 1 ? 'the shops' : 'the shop'} to begin preparing your items.`,
         ``,
         `Order Number: ${order.orderNumber}`,
-        `Order Date: ${placedDate}`,
-        boutiqueNames.length ? `Boutique(s): ${boutiqueNames.join(', ')}` : '',
-        `Payment Method: ${paymentLabel}`,
+        `Date: ${placedDate}`,
+        boutiqueNames.length ? `Shop: ${boutiqueNames.join(', ')}` : '',
+        `Payment: ${paymentLabel}`,
         `Status: ${order.status || 'Processing'}`,
         ``,
-        `Items Ordered:`,
+        `Ordered Items:`,
         textItems,
         ``,
-        `Insured Delivery: Complimentary`,
-        `Order Total: ${formatMoney(order.total)}`,
+        `Shipping: Included ($0)`,
+        `Total: ${formatMoney(order.total)}`,
         ``,
-        `Delivery Details:`,
-        `Recipient: ${order.buyerName}`,
+        `Delivery Address:`,
+        `${order.buyerName}`,
+        `${order.shippingAddress}`,
         `Phone: ${order.buyerPhone}`,
-        `Address: ${order.shippingAddress}`,
         order.notes ? `Notes: ${order.notes}` : '',
         ``,
-        `You can track your order anytime from My Orders in your Éternelle Gems account.`
+        `You can check order updates anytime under My Orders in your Eternelle Gems account.`
     ]
         .filter(Boolean)
         .join('\n');
 
     const bodyHtml = `
-      <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(order.buyerName)}</strong>,</p>
-      <p style="margin:0 0 18px;">Thank you for shopping with Éternelle Gems. Your order has been confirmed and shared with ${boutiqueNames.length > 1 ? 'our partner boutiques' : 'the boutique'} for insured preparation.</p>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#1a191f;border:1px solid rgba(212,175,55,0.25);border-radius:10px;padding:14px 16px;margin-bottom:18px;">
+      <p style="margin:0 0 12px;">Hello <strong>${escapeHtml(order.buyerName)}</strong>,</p>
+      <p style="margin:0 0 18px;">Thank you for your order with Eternelle Gems. Your order has been received and shared with ${boutiqueNames.length > 1 ? 'the partner shops' : 'the shop'} for preparation.</p>
+
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#faf9f6;border:1px solid #e5dfd3;border-radius:8px;margin-bottom:18px;">
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Order Number</td>
-          <td align="right" style="padding:4px 0;color:#d4af37;font-weight:700;font-size:14px;">${escapeHtml(order.orderNumber)}</td>
+          <td style="padding:10px 14px;color:#6b7280;font-size:13px;border-bottom:1px solid #ece8df;">Order Number</td>
+          <td align="right" style="padding:10px 14px;color:#111827;font-weight:700;font-size:13px;border-bottom:1px solid #ece8df;">${escapeHtml(order.orderNumber)}</td>
         </tr>
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Order Date</td>
-          <td align="right" style="padding:4px 0;color:#ffffff;font-size:13px;">${escapeHtml(placedDate)}</td>
+          <td style="padding:9px 14px;color:#6b7280;font-size:13px;border-bottom:1px solid #ece8df;">Date</td>
+          <td align="right" style="padding:9px 14px;color:#111827;font-size:13px;border-bottom:1px solid #ece8df;">${escapeHtml(placedDate)}</td>
         </tr>
-        ${boutiqueNames.length ? `<tr><td style="padding:4px 0;color:#9e978a;font-size:13px;">Boutique(s)</td><td align="right" style="padding:4px 0;color:#ffffff;font-size:13px;">${escapeHtml(boutiqueNames.join(', '))}</td></tr>` : ''}
+        ${boutiqueNames.length ? `<tr><td style="padding:9px 14px;color:#6b7280;font-size:13px;border-bottom:1px solid #ece8df;">Shop</td><td align="right" style="padding:9px 14px;color:#111827;font-size:13px;border-bottom:1px solid #ece8df;">${escapeHtml(boutiqueNames.join(', '))}</td></tr>` : ''}
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Payment Method</td>
-          <td align="right" style="padding:4px 0;color:#ffffff;font-size:13px;">${escapeHtml(paymentLabel)}</td>
+          <td style="padding:9px 14px;color:#6b7280;font-size:13px;border-bottom:1px solid #ece8df;">Payment</td>
+          <td align="right" style="padding:9px 14px;color:#111827;font-size:13px;border-bottom:1px solid #ece8df;">${escapeHtml(paymentLabel)}</td>
         </tr>
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Status</td>
-          <td align="right" style="padding:4px 0;color:#4ade80;font-weight:600;font-size:13px;">${escapeHtml(order.status || 'Processing')}</td>
+          <td style="padding:9px 14px;color:#6b7280;font-size:13px;">Status</td>
+          <td align="right" style="padding:9px 14px;color:#15803d;font-weight:600;font-size:13px;">${escapeHtml(order.status || 'Processing')}</td>
         </tr>
       </table>
 
-      <div style="font-size:12px;letter-spacing:1.6px;text-transform:uppercase;color:#d4af37;font-weight:700;margin-bottom:6px;">Order Summary</div>
+      <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#8e6933;font-weight:700;margin-bottom:4px;">Order Summary</div>
       ${buildItemsTableHtml(allItems, boutiqueNames.length > 1)}
 
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:12px 0 20px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:10px 0 20px;">
         <tr>
-          <td style="padding:4px 0;color:#bfb8aa;">Insured Delivery</td>
-          <td align="right" style="padding:4px 0;color:#4ade80;font-weight:600;">Complimentary</td>
+          <td style="padding:4px 0;color:#6b7280;">Insured Shipping</td>
+          <td align="right" style="padding:4px 0;color:#15803d;font-weight:600;">Included ($0)</td>
         </tr>
         <tr>
-          <td style="padding:10px 0 0;border-top:1px solid rgba(255,255,255,0.12);font-size:16px;font-weight:700;color:#ffffff;">Order Total</td>
-          <td align="right" style="padding:10px 0 0;border-top:1px solid rgba(255,255,255,0.12);font-size:18px;font-weight:700;color:#d4af37;">${formatMoney(order.total)}</td>
+          <td style="padding:10px 0 0;border-top:1px solid #e5dfd3;font-size:15px;font-weight:700;color:#111827;">Total</td>
+          <td align="right" style="padding:10px 0 0;border-top:1px solid #e5dfd3;font-size:17px;font-weight:700;color:#8e6933;">${formatMoney(order.total)}</td>
         </tr>
       </table>
 
-      <div style="padding:14px 16px;background-color:#101015;border:1px solid rgba(255,255,255,0.08);border-radius:10px;">
-        <div style="font-size:12px;letter-spacing:1.4px;text-transform:uppercase;color:#d4af37;font-weight:700;margin-bottom:8px;">Delivery Details</div>
-        <div style="color:#ffffff;font-weight:600;">${escapeHtml(order.buyerName)}</div>
-        <div style="color:#bfb8aa;margin-top:3px;">${escapeHtml(order.shippingAddress)}</div>
-        <div style="color:#bfb8aa;margin-top:3px;">Phone: ${escapeHtml(order.buyerPhone)}</div>
-        ${order.notes ? `<div style="color:#bfb8aa;margin-top:6px;">Notes: ${escapeHtml(order.notes)}</div>` : ''}
+      <div style="padding:14px 16px;background-color:#faf9f6;border:1px solid #e5dfd3;border-radius:8px;">
+        <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#8e6933;font-weight:700;margin-bottom:6px;">Delivery Address</div>
+        <div style="color:#111827;font-weight:600;">${escapeHtml(order.buyerName)}</div>
+        <div style="color:#374151;margin-top:3px;">${escapeHtml(order.shippingAddress)}</div>
+        <div style="color:#374151;margin-top:3px;">Phone: ${escapeHtml(order.buyerPhone)}</div>
+        ${order.notes ? `<div style="color:#6b7280;margin-top:6px;">Notes: ${escapeHtml(order.notes)}</div>` : ''}
       </div>
     `;
 
     const html = renderEmailShell({
-        eyebrow: 'ÉTERNELLE GEMS • ORDER CONFIRMATION',
-        title: 'Your Order is Confirmed',
-        subtitle: `Reference ${order.orderNumber}`,
+        title: `Order Confirmed (${order.orderNumber})`,
+        subtitle: `Receipt for ${order.buyerName}`,
         bodyHtml,
-        footerNote: 'Track shipment milestones anytime under My Orders in your Éternelle Gems account.'
+        footerNote: 'You can track shipment updates anytime under My Orders in your Eternelle Gems account. Reply directly if you have any questions about your order.'
     });
 
     const dispatch = await sendMail({
@@ -419,7 +440,7 @@ async function sendBuyerOrderConfirmationEmail({ order, shopOrders = [] }) {
         orderId: order._id,
         channel: 'EMAIL',
         type: 'ORDER_CONFIRMATION',
-        title: `Order Confirmed — ${order.orderNumber}`,
+        title: `Order Confirmed - ${order.orderNumber}`,
         message: text,
         recipientEmail: dispatch.recipientEmail,
         deliveryStatus: dispatch.status,
@@ -437,17 +458,17 @@ async function sendSellerNewOrderEmail({ shopOrder, sellerEmail, sellerName }) {
         shopOrder.commissionRate !== undefined && shopOrder.commissionRate !== null
             ? Number(shopOrder.commissionRate)
             : 8;
-    const commissionPct = rawRate > 0 && rawRate < 1 ? Math.round(rawRate * 100) : Math.round(rawRate);
-    const subject = `New Order Received — ${shopOrder.subOrderNumber} (${shopOrder.shopName})`;
+    const normalizedRate = rawRate > 0 && rawRate < 1 ? rawRate * 100 : rawRate;
+    const commissionPct = Number(normalizedRate.toFixed(2));
+    const subject = `New order ${shopOrder.subOrderNumber} for ${shopOrder.shopName}`;
 
     const textItems = (shopOrder.items || [])
-        .map((i) => `- ${i.qty}x ${i.title} — ${formatMoney(Number(i.price) * Number(i.qty))}`)
+        .map((i) => `- ${i.qty}x ${i.title} - ${formatMoney(Number(i.price) * Number(i.qty))}`)
         .join('\n');
 
     const text = [
-        `ÉTERNELLE GEMS — NEW BOUTIQUE ORDER RECEIVED`,
-        ``,
         `Hello ${sellerName || shopOrder.shopName},`,
+        ``,
         `You have received a new order for ${shopOrder.shopName}. Please review the items and customer delivery details below:`,
         ``,
         `Sub-Order Number: ${shopOrder.subOrderNumber}`,
@@ -461,82 +482,82 @@ async function sendSellerNewOrderEmail({ shopOrder, sellerEmail, sellerName }) {
         `Delivery Address: ${shopOrder.shippingAddress}`,
         shopOrder.notes ? `Customer Notes: ${shopOrder.notes}` : '',
         ``,
-        `Ordered Pieces:`,
+        `Ordered Items:`,
         textItems,
         ``,
         `Gross Order Value: ${formatMoney(shopOrder.grossAmount)}`,
         `Platform Fee (${commissionPct}%): -${formatMoney(shopOrder.commissionFee)}`,
         `Your Net Payout: ${formatMoney(shopOrder.netPayout)}`,
         ``,
-        `Sign in to your Seller Portal on Éternelle Gems to confirm and update order fulfillment status.`
+        `Sign in to your Seller Portal on Eternelle Gems to confirm and update order fulfillment status.`
     ]
         .filter(Boolean)
         .join('\n');
 
     const bodyHtml = `
-      <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(sellerName || shopOrder.shopName)}</strong>,</p>
-      <p style="margin:0 0 18px;">A new order has been placed with <strong>${escapeHtml(shopOrder.shopName)}</strong>. Please review the pieces and delivery information below to prepare fulfillment.</p>
+      <p style="margin:0 0 12px;">Hello <strong>${escapeHtml(sellerName || shopOrder.shopName)}</strong>,</p>
+      <p style="margin:0 0 18px;">A new order has been placed with <strong>${escapeHtml(shopOrder.shopName)}</strong>. Please review the items and customer delivery information below.</p>
 
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#1a191f;border:1px solid rgba(212,175,55,0.28);border-radius:10px;padding:14px 16px;margin-bottom:18px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#faf9f6;border:1px solid #e5dfd3;border-radius:8px;margin-bottom:18px;">
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Sub-Order #</td>
-          <td align="right" style="padding:4px 0;color:#d4af37;font-weight:700;font-size:14px;">${escapeHtml(shopOrder.subOrderNumber)}</td>
+          <td style="padding:10px 14px;color:#6b7280;font-size:13px;border-bottom:1px solid #ece8df;">Sub-Order #</td>
+          <td align="right" style="padding:10px 14px;color:#111827;font-weight:700;font-size:13px;border-bottom:1px solid #ece8df;">${escapeHtml(shopOrder.subOrderNumber)}</td>
         </tr>
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Master Order #</td>
-          <td align="right" style="padding:4px 0;color:#ffffff;font-size:13px;">${escapeHtml(shopOrder.orderNumber)}</td>
+          <td style="padding:9px 14px;color:#6b7280;font-size:13px;border-bottom:1px solid #ece8df;">Master Order #</td>
+          <td align="right" style="padding:9px 14px;color:#111827;font-size:13px;border-bottom:1px solid #ece8df;">${escapeHtml(shopOrder.orderNumber)}</td>
         </tr>
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Boutique</td>
-          <td align="right" style="padding:4px 0;color:#ffffff;font-size:13px;">${escapeHtml(shopOrder.shopName)}</td>
+          <td style="padding:9px 14px;color:#6b7280;font-size:13px;border-bottom:1px solid #ece8df;">Shop</td>
+          <td align="right" style="padding:9px 14px;color:#111827;font-size:13px;border-bottom:1px solid #ece8df;">${escapeHtml(shopOrder.shopName)}</td>
         </tr>
         <tr>
-          <td style="padding:4px 0;color:#9e978a;font-size:13px;">Status</td>
-          <td align="right" style="padding:4px 0;color:#fbbf24;font-weight:600;font-size:13px;">${escapeHtml(shopOrder.status || 'Processing')}</td>
+          <td style="padding:9px 14px;color:#6b7280;font-size:13px;">Status</td>
+          <td align="right" style="padding:9px 14px;color:#b45309;font-weight:600;font-size:13px;">${escapeHtml(shopOrder.status || 'Processing')}</td>
         </tr>
       </table>
 
-      <div style="padding:14px 16px;background-color:#101015;border:1px solid rgba(255,255,255,0.08);border-radius:10px;margin-bottom:18px;">
-        <div style="font-size:12px;letter-spacing:1.4px;text-transform:uppercase;color:#d4af37;font-weight:700;margin-bottom:8px;">Buyer &amp; Shipping Details</div>
-        <div style="color:#ffffff;font-weight:600;">${escapeHtml(shopOrder.buyerName)}</div>
-        <div style="color:#bfb8aa;margin-top:3px;">Email: ${escapeHtml(shopOrder.buyerEmail)}</div>
-        <div style="color:#bfb8aa;margin-top:3px;">Phone: ${escapeHtml(shopOrder.buyerPhone)}</div>
-        <div style="color:#bfb8aa;margin-top:3px;">Address: ${escapeHtml(shopOrder.shippingAddress)}</div>
-        ${shopOrder.notes ? `<div style="color:#f5d57a;margin-top:6px;">Customer Notes: ${escapeHtml(shopOrder.notes)}</div>` : ''}
+      <div style="padding:14px 16px;background-color:#faf9f6;border:1px solid #e5dfd3;border-radius:8px;margin-bottom:18px;">
+        <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#8e6933;font-weight:700;margin-bottom:6px;">Buyer &amp; Shipping Details</div>
+        <div style="color:#111827;font-weight:600;">${escapeHtml(shopOrder.buyerName)}</div>
+        <div style="color:#374151;margin-top:3px;">Email: ${escapeHtml(shopOrder.buyerEmail)}</div>
+        <div style="color:#374151;margin-top:3px;">Phone: ${escapeHtml(shopOrder.buyerPhone)}</div>
+        <div style="color:#374151;margin-top:3px;">Address: ${escapeHtml(shopOrder.shippingAddress)}</div>
+        ${shopOrder.notes ? `<div style="color:#8e6933;margin-top:6px;">Customer Notes: ${escapeHtml(shopOrder.notes)}</div>` : ''}
       </div>
 
-      <div style="font-size:12px;letter-spacing:1.6px;text-transform:uppercase;color:#d4af37;font-weight:700;margin-bottom:6px;">Ordered Items</div>
+      <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#8e6933;font-weight:700;margin-bottom:4px;">Ordered Items</div>
       ${buildItemsTableHtml(shopOrder.items || [], false)}
 
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:12px 0 8px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:10px 0 8px;">
         <tr>
-          <td style="padding:4px 0;color:#bfb8aa;">Gross Order Total</td>
-          <td align="right" style="padding:4px 0;color:#ffffff;">${formatMoney(shopOrder.grossAmount)}</td>
+          <td style="padding:4px 0;color:#6b7280;">Gross Order Total</td>
+          <td align="right" style="padding:4px 0;color:#111827;">${formatMoney(shopOrder.grossAmount)}</td>
         </tr>
         <tr>
-          <td style="padding:4px 0;color:#bfb8aa;">Platform Commission (${commissionPct}%)</td>
-          <td align="right" style="padding:4px 0;color:#f87171;">-${formatMoney(shopOrder.commissionFee)}</td>
+          <td style="padding:4px 0;color:#6b7280;">Platform Fee (${commissionPct}%)</td>
+          <td align="right" style="padding:4px 0;color:#b91c1c;">-${formatMoney(shopOrder.commissionFee)}</td>
         </tr>
         <tr>
-          <td style="padding:10px 0 0;border-top:1px solid rgba(255,255,255,0.12);font-size:16px;font-weight:700;color:#ffffff;">Your Net Payout</td>
-          <td align="right" style="padding:10px 0 0;border-top:1px solid rgba(255,255,255,0.12);font-size:18px;font-weight:700;color:#4ade80;">${formatMoney(shopOrder.netPayout)}</td>
+          <td style="padding:10px 0 0;border-top:1px solid #e5dfd3;font-size:15px;font-weight:700;color:#111827;">Your Net Payout</td>
+          <td align="right" style="padding:10px 0 0;border-top:1px solid #e5dfd3;font-size:17px;font-weight:700;color:#15803d;">${formatMoney(shopOrder.netPayout)}</td>
         </tr>
       </table>
     `;
 
     const html = renderEmailShell({
-        eyebrow: 'ÉTERNELLE GEMS • SELLER ORDER ALERT',
         title: `New Order for ${shopOrder.shopName}`,
         subtitle: `Sub-Order ${shopOrder.subOrderNumber}`,
         bodyHtml,
-        footerNote: 'Sign in to your Seller Portal on Éternelle Gems to mark this order as Confirmed, Shipped, or Delivered.'
+        footerNote: 'Sign in to your Seller Portal on Eternelle Gems to update fulfillment status (Confirmed, Shipped, or Delivered).'
     });
 
     const dispatch = await sendMail({
         to: sellerEmail,
         subject,
         html,
-        text
+        text,
+        replyTo: shopOrder.buyerEmail || undefined
     });
 
     const notification = await Notification.create({
@@ -546,7 +567,7 @@ async function sendSellerNewOrderEmail({ shopOrder, sellerEmail, sellerName }) {
         shopOrderId: shopOrder._id,
         channel: 'EMAIL',
         type: 'NEW_ORDER',
-        title: `New Order ${shopOrder.subOrderNumber} — ${shopOrder.shopName}`,
+        title: `New Order ${shopOrder.subOrderNumber} - ${shopOrder.shopName}`,
         message: text,
         recipientEmail: dispatch.recipientEmail,
         deliveryStatus: dispatch.status,
@@ -560,25 +581,23 @@ async function sendSellerNewOrderEmail({ shopOrder, sellerEmail, sellerName }) {
 }
 
 async function sendTestEmail({ to, recipientName, shopName, recipientId, shopId = null }) {
-    const label = shopName || 'Éternelle Gems';
-    const subject = `Email Order Alerts Verified — ${label}`;
+    const label = shopName || 'Eternelle Gems';
+    const subject = `Email order alerts verified for ${label}`;
     const text = [
-        `ÉTERNELLE GEMS — TEST EMAIL`,
-        ``,
         `Hello ${recipientName || label},`,
-        `Your order notification email (${to}) is active and ready to receive instant order confirmations for ${label}.`
+        ``,
+        `This test email confirms that your inbox (${to}) is active and ready to receive instant order notifications for ${label}.`
     ].join('\n');
 
     const bodyHtml = `
-      <p style="margin:0 0 14px;">Hello <strong>${escapeHtml(recipientName || label)}</strong>,</p>
-      <p style="margin:0 0 14px;">This test email confirms that your inbox (<strong>${escapeHtml(to)}</strong>) is configured to receive instant order alerts for <strong>${escapeHtml(label)}</strong>.</p>
-      <div style="padding:14px 16px;background-color:#15221a;border:1px solid rgba(74,222,128,0.35);border-radius:10px;color:#86efac;font-weight:600;">
-        ✓ Email notifications are active and working properly.
+      <p style="margin:0 0 12px;">Hello <strong>${escapeHtml(recipientName || label)}</strong>,</p>
+      <p style="margin:0 0 16px;">This test email confirms that your inbox (<strong>${escapeHtml(to)}</strong>) is configured to receive instant order notifications for <strong>${escapeHtml(label)}</strong>.</p>
+      <div style="padding:12px 14px;background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;color:#166534;font-weight:600;">
+        Email notifications are active and working properly.
       </div>
     `;
 
     const html = renderEmailShell({
-        eyebrow: 'ÉTERNELLE GEMS • EMAIL CHECK',
         title: 'Email Notifications Active',
         subtitle: label,
         bodyHtml
@@ -591,7 +610,7 @@ async function sendTestEmail({ to, recipientName, shopName, recipientId, shopId 
         shopId,
         channel: 'EMAIL',
         type: 'TEST_EMAIL',
-        title: `Test Email — ${label}`,
+        title: `Test Email - ${label}`,
         message: text,
         recipientEmail: dispatch.recipientEmail,
         deliveryStatus: dispatch.status,

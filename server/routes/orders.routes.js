@@ -199,25 +199,26 @@ router.post(
             });
         }
 
-        // Dispatch all Seller emails + separate Buyer confirmation email in parallel
+        // Dispatch Buyer confirmation email first, then Seller email(s) sequentially
+        // (avoids simultaneous dual SMTP logins to Gmail which can trigger spam filters)
         const shopOrderSnapshots = createdShopOrderDocs.map((entry) => entry.doc.toJSON());
 
-        const [buyerEmailResult, ...sellerEmailResults] = await Promise.all([
-            sendBuyerOrderConfirmationEmail({
-                order,
-                shopOrders: shopOrderSnapshots
-            }),
-            ...createdShopOrderDocs.map((entry) =>
-                sendSellerNewOrderEmail({
-                    shopOrder: entry.doc,
-                    sellerEmail: entry.sellerEmail,
-                    sellerName: entry.sellerName
-                })
-            )
-        ]);
-
+        const buyerEmailResult = await sendBuyerOrderConfirmationEmail({
+            order,
+            shopOrders: shopOrderSnapshots
+        });
         const buyerEmailDispatch = buyerEmailResult.dispatch;
         order.buyerEmailNotification = buyerEmailDispatch;
+
+        const sellerEmailResults = [];
+        for (const entry of createdShopOrderDocs) {
+            const sellerRes = await sendSellerNewOrderEmail({
+                shopOrder: entry.doc,
+                sellerEmail: entry.sellerEmail,
+                sellerName: entry.sellerName
+            });
+            sellerEmailResults.push(sellerRes);
+        }
 
         await Promise.all([
             order.save(),
