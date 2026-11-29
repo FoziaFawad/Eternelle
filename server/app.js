@@ -6,7 +6,9 @@ const cookieParser = require('cookie-parser');
 const morgan = require('morgan');
 const mongoose = require('mongoose');
 const config = require('./config/env');
-const { noSqlSanitizer, apiLimiter, errorHandler } = require('./middleware/security');
+const { connectDB } = require('./config/db');
+const { ensureEssentialData } = require('./seed');
+const { noSqlSanitizer, apiLimiter, HttpError, errorHandler } = require('./middleware/security');
 
 const authRoutes = require('./routes/auth.routes');
 const categoriesRoutes = require('./routes/categories.routes');
@@ -21,6 +23,8 @@ const app = express();
 
 app.set('trust proxy', 1);
 
+const connectSrcList = ["'self'", 'http://localhost:8080', 'http://127.0.0.1:8080', ...config.allowedOrigins];
+
 app.use(
     helmet({
         contentSecurityPolicy: {
@@ -31,7 +35,7 @@ app.use(
                 styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
                 fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
                 imgSrc: ["'self'", 'data:', 'https:', 'http:'],
-                connectSrc: ["'self'", 'http://localhost:8080', 'http://127.0.0.1:8080']
+                connectSrc: [...new Set(connectSrcList)]
             }
         },
         crossOriginEmbedderPolicy: false
@@ -40,17 +44,43 @@ app.use(
 
 const LOCAL_DEV_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 
+function isOriginPermitted(origin, req) {
+    if (!origin) return true;
+
+    const cleanOrigin = origin.replace(/\/+$/, '');
+
+    // Always allow same-origin requests (browsers send Origin on same-origin POST/PATCH/DELETE!)
+    const reqHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+    try {
+        const originHost = new URL(cleanOrigin).host.toLowerCase();
+        if (reqHost && originHost === reqHost) {
+            return true;
+        }
+    } catch {
+        return false;
+    }
+
+    if (config.allowedOrigins.includes(cleanOrigin)) {
+        return true;
+    }
+
+    if (!config.isProd && LOCAL_DEV_ORIGIN_RE.test(cleanOrigin)) {
+        return true;
+    }
+
+    return false;
+}
+
 app.use(
-    cors({
-        origin(origin, callback) {
-            if (!origin) return callback(null, true);
-            if (origin === config.clientOrigin) return callback(null, true);
-            if (!config.isProd && LOCAL_DEV_ORIGIN_RE.test(origin)) {
-                return callback(null, true);
-            }
-            return callback(new Error(`Origin ${origin} not allowed by CORS`));
-        },
-        credentials: true
+    cors((req, callback) => {
+        const origin = req.headers.origin;
+        if (isOriginPermitted(origin, req)) {
+            return callback(null, { origin: true, credentials: true });
+        }
+        return callback(new HttpError(403, `Origin ${origin} is not allowed by CORS. Add it to CLIENT_ORIGIN.`));
     })
 );
 
@@ -63,13 +93,54 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
 app.use(noSqlSanitizer);
 
-app.get('/api/health', (_req, res) => {
-    const dbReady = mongoose.connection.readyState === 1;
-    res.status(dbReady ? 200 : 503).json({
-        status: dbReady ? 'ok' : 'degraded',
-        database: dbReady ? 'connected' : 'disconnected',
-        timestamp: new Date().toISOString()
+// Ensure MongoDB connection & essential data (critical for serverless platforms like Vercel)
+let dbInitPromise = null;
+async function ensureDatabaseReady() {
+    if (mongoose.connection.readyState === 1 && dbInitPromise) {
+        return dbInitPromise;
+    }
+    dbInitPromise = (async () => {
+        await connectDB();
+        await ensureEssentialData();
+    })().catch((err) => {
+        dbInitPromise = null;
+        throw err;
     });
+    return dbInitPromise;
+}
+
+app.get('/api/health', async (_req, res) => {
+    try {
+        await ensureDatabaseReady();
+        return res.status(200).json({
+            status: 'ok',
+            database: 'connected',
+            env: config.nodeEnv,
+            timestamp: new Date().toISOString()
+        });
+    } catch (err) {
+        return res.status(503).json({
+            status: 'degraded',
+            database: 'disconnected',
+            error: err.message,
+            timestamp: new Date().toISOString()
+        });
+    }
+});
+
+app.use('/api', async (_req, _res, next) => {
+    try {
+        await ensureDatabaseReady();
+        return next();
+    } catch (err) {
+        console.error('[MongoDB] Middleware connection failed:', err.message);
+        return next(
+            new HttpError(
+                503,
+                'Database temporarily unavailable. Verify MONGODB_URI and MongoDB Atlas Network Access (allow 0.0.0.0/0).'
+            )
+        );
+    }
 });
 
 app.use('/api', apiLimiter);

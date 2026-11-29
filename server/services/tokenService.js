@@ -44,11 +44,42 @@ function verifyRefreshToken(token) {
     return jwt.verify(token, config.jwt.refreshSecret);
 }
 
-function getCookieOptions(maxAgeMs) {
+function detectCookieContext(req) {
+    const forwardedProto = String((req && req.headers && req.headers['x-forwarded-proto']) || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+    const isHttps = Boolean((req && req.secure) || forwardedProto === 'https');
+
+    let isCrossOrigin = false;
+    const origin = req && req.headers && req.headers.origin;
+    const reqHost = String(
+        (req && ((req.headers && req.headers['x-forwarded-host']) || (req.get && req.get('host')))) || ''
+    )
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+
+    if (origin && reqHost) {
+        try {
+            const originHost = new URL(origin).host.toLowerCase();
+            isCrossOrigin = originHost !== reqHost;
+        } catch {
+            isCrossOrigin = false;
+        }
+    }
+
+    const secure = isHttps || (isCrossOrigin && config.isProd);
+    const sameSite = isCrossOrigin && secure ? 'none' : 'lax';
+    return { secure, sameSite };
+}
+
+function getCookieOptions(maxAgeMs, req) {
+    const { secure, sameSite } = detectCookieContext(req);
     return {
         httpOnly: true,
-        secure: config.isProd,
-        sameSite: 'lax',
+        secure,
+        sameSite,
         path: '/',
         maxAge: maxAgeMs
     };
@@ -62,20 +93,22 @@ async function issueAuthSession(res, user, req) {
     await RefreshToken.create({
         userId: user._id,
         tokenHash,
-        userAgent: (req.headers['user-agent'] || '').slice(0, 250),
-        ipAddress: req.ip || '',
+        userAgent: ((req && req.headers && req.headers['user-agent']) || '').slice(0, 250),
+        ipAddress: (req && req.ip) || '',
         expiresAt: new Date(Date.now() + config.jwt.refreshExpiresMs)
     });
 
-    res.cookie(COOKIE_NAMES.ACCESS, accessToken, getCookieOptions(15 * 60 * 1000));
-    res.cookie(COOKIE_NAMES.REFRESH, refreshToken, getCookieOptions(config.jwt.refreshExpiresMs));
+    res.cookie(COOKIE_NAMES.ACCESS, accessToken, getCookieOptions(15 * 60 * 1000, req));
+    res.cookie(COOKIE_NAMES.REFRESH, refreshToken, getCookieOptions(config.jwt.refreshExpiresMs, req));
 
     return { accessToken };
 }
 
-function clearAuthCookies(res) {
-    res.clearCookie(COOKIE_NAMES.ACCESS, { path: '/' });
-    res.clearCookie(COOKIE_NAMES.REFRESH, { path: '/' });
+function clearAuthCookies(res, req) {
+    const { secure, sameSite } = detectCookieContext(req);
+    const opts = { httpOnly: true, secure, sameSite, path: '/' };
+    res.clearCookie(COOKIE_NAMES.ACCESS, opts);
+    res.clearCookie(COOKIE_NAMES.REFRESH, opts);
 }
 
 async function revokeRefreshToken(rawToken) {

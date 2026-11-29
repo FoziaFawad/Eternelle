@@ -76,7 +76,12 @@ router.post(
         const dispatch = await sendWhatsAppMessage({
             recipientNumber: targetNumber,
             messageText,
-            metadata: { type: 'TEST_ALERT', sellerId: req.user._id.toString() }
+            metadata: {
+                type: 'TEST_ALERT',
+                sellerId: req.user._id.toString(),
+                sellerName: req.user.name,
+                shopName: shopLabel
+            }
         });
 
         const notif = await Notification.create({

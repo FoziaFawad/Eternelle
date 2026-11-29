@@ -187,7 +187,8 @@ router.post(
             // Trigger WhatsApp notification to Seller immediately!
             const waDispatch = await notifySellerOfNewOrder({
                 shopOrder,
-                sellerWhatsAppNumber: sellerWhatsApp
+                sellerWhatsAppNumber: sellerWhatsApp,
+                sellerName: sellerUser ? sellerUser.name : group.shop.name
             });
 
             shopOrder.whatsappNotification = waDispatch;
@@ -355,7 +356,8 @@ router.post(
 
         const waDispatch = await notifySellerOfNewOrder({
             shopOrder,
-            sellerWhatsAppNumber: targetNumber
+            sellerWhatsAppNumber: targetNumber,
+            sellerName: seller ? seller.name : (shop ? shop.name : '')
         });
 
         shopOrder.whatsappNotification = waDispatch;

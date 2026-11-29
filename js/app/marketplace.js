@@ -685,14 +685,15 @@
                                 <div style="padding:16px; border-radius:16px; background:#0a0a0a; border:1px solid rgba(37, 211, 102, 0.35);">
                                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
                                         <strong style="color:#fff6ed;">${esc(so.shopName)} (${esc(so.subOrderNumber)})</strong>
-                                        <span class="wa-badge ${isSent ? 'sent' : 'ready'}">
-                                            ${isSent ? `WhatsApp Sent (${esc(wa.provider)}) ✓` : 'WhatsApp Order Alert Ready'}
+                                        <span class="wa-badge ${isSent ? 'sent' : wa.status === 'FAILED' ? 'failed' : 'ready'}">
+                                            ${isSent ? `WhatsApp Sent (${esc(wa.provider)}) ✓` : wa.status === 'FAILED' ? `WhatsApp Alert Needs Action` : 'WhatsApp Order Alert Ready'}
                                         </span>
                                     </div>
                                     <div style="font-size:12px; color:#9ca3af; margin-bottom:10px;">
                                         Seller WhatsApp: <strong style="color:#25d366;">${esc(wa.recipientNumber || 'Configured')}</strong> &bull;
                                         Subtotal: <strong style="color:#dec79f;">${formatMoney(so.grossAmount)}</strong>
                                     </div>
+                                    ${wa.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:11px; margin-bottom:10px;">${esc(wa.error)}</div>` : ''}
                                     ${
                                         wa.waLink
                                             ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="display:inline-flex; text-decoration:none;">
@@ -2236,6 +2237,8 @@
                                             </div>
                                         </div>
 
+                                        ${wa.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:12px; margin-bottom:10px;">${esc(wa.error)}</div>` : ''}
+
                                         <div style="display:flex; gap:10px; flex-wrap:wrap;">
                                             ${
                                                 wa.waLink
@@ -2290,6 +2293,7 @@
                                         </div>
                                         <span class="wa-badge ${n.deliveryStatus === 'SENT' ? 'sent' : n.deliveryStatus === 'FAILED' ? 'failed' : 'ready'}">${esc(n.deliveryStatus)} (${esc(n.provider)})</span>
                                     </div>
+                                    ${n.error ? `<div style="padding:10px 12px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:12px; margin-bottom:10px;">${esc(n.error)}</div>` : ''}
                                     <pre class="wa-preview-box" style="max-height:140px;">${esc(n.message)}</pre>
                                     ${
                                         n.waLink

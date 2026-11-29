@@ -2,8 +2,12 @@ const config = require('../config/env');
 const { Notification } = require('../models/Notification');
 const { normalizeWhatsAppNumber } = require('../middleware/validate');
 
+let watiChannelCache = { fetchedAt: 0, info: null };
+const WATI_CHANNEL_CACHE_TTL_MS = 60 * 1000;
+
 function detectActiveProvider() {
     const requested = config.whatsapp.provider;
+    const hasWati = Boolean(config.whatsapp.wati.endpoint && config.whatsapp.wati.accessToken);
     const hasMeta = Boolean(config.whatsapp.meta.accessToken && config.whatsapp.meta.phoneNumberId);
     const hasTwilio = Boolean(
         config.whatsapp.twilio.accountSid &&
@@ -13,12 +17,14 @@ function detectActiveProvider() {
     const hasUltraMsg = Boolean(config.whatsapp.ultramsg.instanceId && config.whatsapp.ultramsg.token);
     const hasWebhook = Boolean(config.whatsapp.webhook.url);
 
+    if (requested === 'wati' && hasWati) return 'WATI';
     if (requested === 'meta' && hasMeta) return 'META_CLOUD_API';
     if (requested === 'twilio' && hasTwilio) return 'TWILIO';
     if (requested === 'ultramsg' && hasUltraMsg) return 'ULTRAMSG';
     if (requested === 'webhook' && hasWebhook) return 'WEBHOOK';
     if (requested === 'link') return 'WHATSAPP_LINK';
 
+    if (hasWati) return 'WATI';
     if (hasMeta) return 'META_CLOUD_API';
     if (hasTwilio) return 'TWILIO';
     if (hasUltraMsg) return 'ULTRAMSG';
@@ -26,16 +32,78 @@ function detectActiveProvider() {
     return 'WHATSAPP_LINK';
 }
 
+async function getWatiChannelInfo(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && watiChannelCache.info && now - watiChannelCache.fetchedAt < WATI_CHANNEL_CACHE_TTL_MS) {
+        return watiChannelCache.info;
+    }
+
+    const { endpoint, accessToken, channelNumber } = config.whatsapp.wati;
+    if (!endpoint || !accessToken) return null;
+
+    try {
+        const res = await fetch(`${endpoint}/channels`, {
+            headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            }
+        });
+        if (!res.ok) return watiChannelCache.info;
+        const data = await res.json().catch(() => ({}));
+        const channels = Array.isArray(data.channels) ? data.channels : [];
+        const liveChannel = channels.find((c) => !c.is_sandbox);
+        const sandboxChannel = channels.find((c) => c.is_sandbox);
+
+        const active = liveChannel || sandboxChannel || null;
+        const info = active
+            ? {
+                  isSandbox: Boolean(active.is_sandbox),
+                  name: active.name || '',
+                  phoneNumber: active.phone_number || '',
+                  targetPrefix: active.target_prefix || (active.is_sandbox ? 'sandbox' : ''),
+                  configuredChannel: channelNumber || ''
+              }
+            : null;
+
+        watiChannelCache = { fetchedAt: now, info };
+        return info;
+    } catch {
+        return watiChannelCache.info;
+    }
+}
+
 function getWhatsAppConfigStatus() {
     const activeProvider = detectActiveProvider();
     const isAutomated = activeProvider !== 'WHATSAPP_LINK';
+    const cached = watiChannelCache.info;
+
+    let description =
+        'WhatsApp Alert Engine active in Direct Link & Audit Log mode. Add WATI, Meta Cloud API, Twilio, UltraMsg, or Webhook credentials in .env for hands-free background WhatsApp delivery.';
+
+    if (activeProvider === 'WATI') {
+        if (cached && cached.isSandbox) {
+            description = `Connected to WATI Sandbox (+${cached.phoneNumber}). Each seller WhatsApp number must join the WATI Sandbox by sending your join code to +${cached.phoneNumber} on WhatsApp (or connect a live WhatsApp number in WATI).`;
+        } else {
+            description = 'Automated background WhatsApp dispatch active via WATI API v3 (auto-detects Sandbox & Live channels).';
+        }
+    } else if (isAutomated) {
+        description = `Automated background WhatsApp dispatch active via ${activeProvider}.`;
+    }
+
     return {
         activeProvider,
         isAutomated,
-        description: isAutomated
-            ? `Automated background WhatsApp dispatch active via ${activeProvider}.`
-            : 'WhatsApp Alert Engine active in Direct Link & Audit Log mode. Add Meta Cloud API, Twilio, UltraMsg, or Webhook credentials in .env for hands-free background WhatsApp delivery.'
+        watiChannel: cached || null,
+        description
     };
+}
+
+function cleanTemplateParam(value, maxLen = 500) {
+    return String(value ?? '')
+        .replace(/[\r\n\t]+/g, ' | ')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+        .slice(0, maxLen);
 }
 
 function buildOrderWhatsAppMessage(shopOrder) {
@@ -82,6 +150,229 @@ function buildOrderWhatsAppMessage(shopOrder) {
 
 function buildWaMeLink(digits, messageText) {
     return `https://wa.me/${digits}?text=${encodeURIComponent(messageText)}`;
+}
+
+async function sendWatiTextMessage(target, messageText) {
+    const { endpoint, accessToken } = config.whatsapp.wati;
+
+    const response = await fetch(`${endpoint}/conversations/messages/text`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            target,
+            text: messageText,
+            is_bot: true
+        })
+    });
+
+    const data = await response.json().catch(() => ({}));
+    const failed =
+        !response.ok ||
+        data?.ok === false ||
+        data?.result === false ||
+        Boolean(data?.error) ||
+        (Array.isArray(data?.errors) && data.errors.length > 0);
+
+    if (failed) {
+        const err = new Error(
+            String(
+                data?.error?.message ||
+                    data?.error ||
+                    data?.message ||
+                    data?.info ||
+                    `WATI text API HTTP ${response.status}`
+            )
+        );
+        err.watiCode = data?.code || null;
+        throw err;
+    }
+
+    return {
+        providerMessageId: String(
+            data?.id || data?.message?.id || data?.local_message_id || data?.ticketId || 'wati_text_ok'
+        ),
+        raw: data
+    };
+}
+
+async function sendWatiTemplateMessage(digits, templateName, customParams, broadcastName, channelName = '') {
+    const { endpoint, accessToken } = config.whatsapp.wati;
+
+    const payload = {
+        template_name: templateName,
+        broadcast_name: broadcastName || `eternelle_${Date.now()}`,
+        recipients: [
+            {
+                phone_number: digits,
+                custom_params: customParams.map((p) => ({
+                    name: p.name,
+                    value: cleanTemplateParam(p.value)
+                }))
+            }
+        ]
+    };
+
+    if (channelName) {
+        payload.channel = channelName;
+    }
+
+    const response = await fetch(`${endpoint}/messageTemplates/send`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+    });
+
+    const data = await response.json().catch(() => ({}));
+    const invalidList = Array.isArray(data?.invalid_recipients)
+        ? data.invalid_recipients
+        : Array.isArray(data?.errors)
+            ? data.errors
+            : [];
+    const failed =
+        !response.ok ||
+        data?.ok === false ||
+        data?.result === false ||
+        Boolean(data?.error) ||
+        invalidList.length > 0;
+
+    if (failed) {
+        const err = new Error(
+            String(
+                data?.error?.message ||
+                    data?.error ||
+                    data?.message ||
+                    data?.info ||
+                    (invalidList.length ? `Invalid recipient/params: ${JSON.stringify(invalidList)}` : '') ||
+                    `WATI template API HTTP ${response.status}`
+            )
+        );
+        err.watiCode = data?.code || null;
+        throw err;
+    }
+
+    return {
+        providerMessageId: String(
+            data?.id ||
+                data?.broadcast_id ||
+                data?.request_id ||
+                data?.results?.[0]?.local_message_id ||
+                `wati_tpl_${templateName}`
+        ),
+        raw: data
+    };
+}
+
+function buildWatiTemplateParams(templateName, metadata, messageText) {
+    if (templateName === 'shopify_default_order_complete_v5') {
+        const summary = metadata.itemsSummary
+            ? `${metadata.subOrderNumber || 'NEW ORDER'} | Total: $${Number(metadata.grossAmount || 0).toLocaleString()} (Net: $${Number(metadata.netPayout || 0).toLocaleString()}) | Items: ${metadata.itemsSummary} | Buyer: ${metadata.buyerName || 'Customer'} (${metadata.buyerPhone || ''}) | Address: ${metadata.shippingAddress || ''}`
+            : cleanTemplateParam(messageText, 450);
+
+        return [
+            { name: 'name', value: metadata.sellerName || metadata.shopName || 'Seller' },
+            { name: 'shop_name', value: metadata.shopName || 'Éternelle Gems' },
+            { name: 'shop_whatsapp_url', value: config.clientOrigin || 'http://localhost:8080' },
+            { name: 'order_number', value: summary },
+            { name: 'order_status_url', value: config.clientOrigin || 'http://localhost:8080' }
+        ];
+    }
+
+    if (['welcome_wati_v3', 'welcome_wati_v4', 'default_welcome_v2'].includes(templateName)) {
+        return [{ name: 'name', value: metadata.sellerName || metadata.shopName || 'Seller' }];
+    }
+
+    return [
+        { name: 'name', value: metadata.sellerName || metadata.shopName || 'Seller' },
+        { name: 'shop_name', value: metadata.shopName || 'Éternelle Gems' },
+        { name: 'order_number', value: metadata.orderNumber || '' },
+        { name: 'sub_order_number', value: metadata.subOrderNumber || '' },
+        { name: 'buyer_name', value: metadata.buyerName || '' },
+        { name: 'buyer_phone', value: metadata.buyerPhone || '' },
+        { name: 'buyer_email', value: metadata.buyerEmail || '' },
+        { name: 'delivery_address', value: metadata.shippingAddress || '' },
+        { name: 'items', value: metadata.itemsSummary || '' },
+        { name: 'total', value: `$${Number(metadata.grossAmount || 0).toLocaleString()}` },
+        { name: 'net_payout', value: `$${Number(metadata.netPayout || 0).toLocaleString()}` },
+        { name: 'message', value: cleanTemplateParam(messageText, 800) }
+    ];
+}
+
+async function dispatchViaWati(digits, messageText, metadata = {}) {
+    const { templateName, fallbackTemplateName, channelNumber } = config.whatsapp.wati;
+    const channelInfo = await getWatiChannelInfo();
+    const isSandbox = Boolean(channelInfo && channelInfo.isSandbox);
+
+    // 1. WATI Sandbox channel mode: uses `sandbox:<digits>` target prefix on /conversations/messages/text
+    if (isSandbox) {
+        const prefix = channelInfo.targetPrefix || 'sandbox';
+        const sandboxTarget = `${prefix}:${digits}`;
+        try {
+            const textRes = await sendWatiTextMessage(sandboxTarget, messageText);
+            return { providerMessageId: textRes.providerMessageId, mode: 'WATI_SANDBOX' };
+        } catch (err) {
+            if (err.watiCode === 8002 || String(err.message).includes('SANDBOX_NOT_JOINED')) {
+                const sbPhone = channelInfo.phoneNumber ? `+${channelInfo.phoneNumber}` : 'your WATI Sandbox number';
+                throw new Error(
+                    `+${digits} has not joined the WATI Sandbox yet. Send your WATI Sandbox join message on WhatsApp to ${sbPhone} (shown in your WATI Dashboard -> Sandbox), then resend.`
+                );
+            }
+            throw err;
+        }
+    }
+
+    // 2. Live WATI WhatsApp Business Account mode
+    const textTarget = channelNumber ? `${channelNumber}:${digits}` : digits;
+
+    if (templateName) {
+        const params = buildWatiTemplateParams(templateName, metadata, messageText);
+        const res = await sendWatiTemplateMessage(
+            digits,
+            templateName,
+            params,
+            `eternelle_${metadata.subOrderNumber || metadata.type || 'alert'}`,
+            channelNumber
+        );
+        return { providerMessageId: res.providerMessageId, mode: `WATI_TEMPLATE(${templateName})` };
+    }
+
+    try {
+        const textRes = await sendWatiTextMessage(textTarget, messageText);
+        return { providerMessageId: textRes.providerMessageId, mode: 'WATI_TEXT' };
+    } catch (textErr) {
+        // Fallback: if WATI suddenly tells us sandbox target is required (cache stale), retry sandbox target
+        if (textErr.watiCode === 8007 || String(textErr.message).includes('SANDBOX_TARGET_REQUIRED')) {
+            const refreshed = await getWatiChannelInfo(true);
+            const prefix = (refreshed && refreshed.targetPrefix) || 'sandbox';
+            const textRes = await sendWatiTextMessage(`${prefix}:${digits}`, messageText);
+            return { providerMessageId: textRes.providerMessageId, mode: 'WATI_SANDBOX' };
+        }
+
+        // Otherwise fallback to approved WATI template (works outside 24-hour window on live WABA!)
+        const tpl =
+            metadata.type === 'TEST_ALERT'
+                ? 'welcome_wati_v3'
+                : fallbackTemplateName || 'shopify_default_order_complete_v5';
+
+        console.warn(
+            `[WhatsApp][WATI] Session text failed (${textErr.message}); falling back to approved template "${tpl}"...`
+        );
+
+        const params = buildWatiTemplateParams(tpl, metadata, messageText);
+        const tplRes = await sendWatiTemplateMessage(
+            digits,
+            tpl,
+            params,
+            `eternelle_${metadata.subOrderNumber || metadata.type || 'alert'}`,
+            channelNumber
+        );
+        return { providerMessageId: tplRes.providerMessageId, mode: `WATI_TEMPLATE(${tpl})` };
+    }
 }
 
 async function dispatchViaMeta(digits, messageText) {
@@ -219,7 +510,9 @@ async function sendWhatsAppMessage({ recipientNumber, messageText, metadata = {}
 
     try {
         let result;
-        if (provider === 'META_CLOUD_API') {
+        if (provider === 'WATI') {
+            result = await dispatchViaWati(normalized.digits, messageText, metadata);
+        } else if (provider === 'META_CLOUD_API') {
             result = await dispatchViaMeta(normalized.digits, messageText);
         } else if (provider === 'TWILIO') {
             result = await dispatchViaTwilio(normalized.e164, messageText);
@@ -229,10 +522,13 @@ async function sendWhatsAppMessage({ recipientNumber, messageText, metadata = {}
             result = await dispatchViaWebhook(normalized.e164, normalized.digits, messageText, metadata);
         }
 
-        console.log(`[WhatsApp][SENT via ${provider}] -> ${normalized.e164} (msgId: ${result.providerMessageId})`);
+        const providerLabel = result.mode || provider;
+        console.log(
+            `[WhatsApp][SENT via ${providerLabel}] -> ${normalized.e164} (msgId: ${result.providerMessageId})`
+        );
         return {
             status: 'SENT',
-            provider,
+            provider: providerLabel,
             recipientNumber: normalized.e164,
             messageText,
             waLink,
@@ -255,8 +551,12 @@ async function sendWhatsAppMessage({ recipientNumber, messageText, metadata = {}
     }
 }
 
-async function notifySellerOfNewOrder({ shopOrder, sellerWhatsAppNumber }) {
+async function notifySellerOfNewOrder({ shopOrder, sellerWhatsAppNumber, sellerName = '' }) {
     const messageText = buildOrderWhatsAppMessage(shopOrder);
+    const itemsSummary = (shopOrder.items || [])
+        .map((i) => `${i.title} x${i.qty} ($${(i.price * i.qty).toLocaleString()})`)
+        .join(', ');
+
     const dispatch = await sendWhatsAppMessage({
         recipientNumber: sellerWhatsAppNumber,
         messageText,
@@ -267,7 +567,14 @@ async function notifySellerOfNewOrder({ shopOrder, sellerWhatsAppNumber }) {
             orderNumber: shopOrder.orderNumber,
             subOrderNumber: shopOrder.subOrderNumber,
             shopName: shopOrder.shopName,
-            grossAmount: shopOrder.grossAmount
+            sellerName: sellerName || shopOrder.shopName,
+            buyerName: shopOrder.buyerName,
+            buyerPhone: shopOrder.buyerPhone,
+            buyerEmail: shopOrder.buyerEmail,
+            shippingAddress: shopOrder.shippingAddress,
+            itemsSummary,
+            grossAmount: shopOrder.grossAmount,
+            netPayout: shopOrder.netPayout
         }
     });
 
@@ -291,7 +598,13 @@ async function notifySellerOfNewOrder({ shopOrder, sellerWhatsAppNumber }) {
     return dispatch;
 }
 
+// Warm WATI channel cache on boot if WATI is configured
+if (detectActiveProvider() === 'WATI') {
+    getWatiChannelInfo(true).catch(() => {});
+}
+
 module.exports = {
+    getWatiChannelInfo,
     getWhatsAppConfigStatus,
     buildOrderWhatsAppMessage,
     sendWhatsAppMessage,

@@ -120,7 +120,7 @@ router.post(
             lastLoginAt: new Date()
         });
 
-        await issueAuthSession(res, user, req);
+        const { accessToken } = await issueAuthSession(res, user, req);
         await recordAudit({
             actor: user,
             action: 'USER_REGISTERED',
@@ -139,6 +139,7 @@ router.post(
                 cleanRole === USER_ROLES.SELLER
                     ? 'Seller account created! Complete your shop profile to start selling.'
                     : 'Buyer account created! Welcome to Éternelle Gems.',
+            accessToken,
             ...payload
         });
     })
@@ -191,7 +192,7 @@ router.post(
         user.lastLoginAt = new Date();
         await user.save();
 
-        await issueAuthSession(res, user, req);
+        const { accessToken } = await issueAuthSession(res, user, req);
         await recordAudit({
             actor: user,
             action: 'USER_LOGIN',
@@ -205,6 +206,7 @@ router.post(
         const payload = await buildSessionPayload(user);
         return res.json({
             message: `Welcome back, ${user.name}.`,
+            accessToken,
             ...payload
         });
     })
@@ -215,7 +217,7 @@ router.post(
     asyncHandler(async (req, res) => {
         const rawRefresh = req.cookies && req.cookies[COOKIE_NAMES.REFRESH];
         if (!rawRefresh) {
-            clearAuthCookies(res);
+            clearAuthCookies(res, req);
             throw new HttpError(401, 'No refresh session found.');
         }
 
@@ -223,29 +225,29 @@ router.post(
         try {
             decoded = verifyRefreshToken(rawRefresh);
         } catch {
-            clearAuthCookies(res);
+            clearAuthCookies(res, req);
             throw new HttpError(401, 'Refresh token expired or invalid. Please sign in again.');
         }
 
         const tokenHash = hashToken(rawRefresh);
         const stored = await RefreshToken.findOne({ tokenHash });
         if (!stored || stored.revokedAt || stored.expiresAt.getTime() < Date.now()) {
-            clearAuthCookies(res);
+            clearAuthCookies(res, req);
             throw new HttpError(401, 'Session has been revoked. Please sign in again.');
         }
 
         const user = await User.findById(decoded.sub);
         if (!user || user.status !== USER_STATUS.ACTIVE) {
-            clearAuthCookies(res);
+            clearAuthCookies(res, req);
             throw new HttpError(401, 'Account unavailable.');
         }
 
         stored.revokedAt = new Date();
         await stored.save();
 
-        await issueAuthSession(res, user, req);
+        const { accessToken } = await issueAuthSession(res, user, req);
         const payload = await buildSessionPayload(user);
-        return res.json(payload);
+        return res.json({ accessToken, ...payload });
     })
 );
 
@@ -254,7 +256,7 @@ router.post(
     asyncHandler(async (req, res) => {
         const rawRefresh = req.cookies && req.cookies[COOKIE_NAMES.REFRESH];
         await revokeRefreshToken(rawRefresh);
-        clearAuthCookies(res);
+        clearAuthCookies(res, req);
         return res.json({ message: 'Signed out securely.' });
     })
 );
@@ -264,7 +266,7 @@ router.post(
     authenticate,
     asyncHandler(async (req, res) => {
         await revokeAllUserSessions(req.user._id);
-        clearAuthCookies(res);
+        clearAuthCookies(res, req);
         return res.json({ message: 'Signed out of all active devices.' });
     })
 );
@@ -352,7 +354,7 @@ router.post(
         await userWithHash.save();
 
         await revokeAllUserSessions(userWithHash._id);
-        await issueAuthSession(res, userWithHash, req);
+        const { accessToken } = await issueAuthSession(res, userWithHash, req);
 
         await recordAudit({
             actor: userWithHash,
@@ -364,7 +366,7 @@ router.post(
             ipAddress: req.ip
         });
 
-        return res.json({ message: 'Password updated successfully.' });
+        return res.json({ message: 'Password updated successfully.', accessToken });
     })
 );
 

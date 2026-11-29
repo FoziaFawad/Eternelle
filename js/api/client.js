@@ -1,7 +1,15 @@
 (function () {
     let refreshPromise = null;
+    let inMemoryAccessToken = null;
 
     function resolveApiBase() {
+        if (typeof window.__ETERNELLE_API_BASE__ === 'string' && window.__ETERNELLE_API_BASE__.trim()) {
+            return window.__ETERNELLE_API_BASE__.trim().replace(/\/+$/, '');
+        }
+        const meta = document.querySelector('meta[name="api-base"]');
+        if (meta && meta.content && meta.content.trim()) {
+            return meta.content.trim().replace(/\/+$/, '');
+        }
         const host = window.location.hostname || 'localhost';
         const isLocal = host === 'localhost' || host === '127.0.0.1' || window.location.protocol === 'file:';
         if (isLocal && window.location.port !== '8080') {
@@ -21,8 +29,13 @@
                 headers: { 'Content-Type': 'application/json' }
             })
                 .then(async (res) => {
-                    if (!res.ok) return null;
-                    return res.json();
+                    if (!res.ok) {
+                        inMemoryAccessToken = null;
+                        return null;
+                    }
+                    const data = await res.json().catch(() => null);
+                    if (data && data.accessToken) inMemoryAccessToken = data.accessToken;
+                    return data;
                 })
                 .catch(() => null)
                 .finally(() => {
@@ -52,13 +65,23 @@
             headers: {}
         };
 
+        if (inMemoryAccessToken) {
+            fetchOpts.headers.Authorization = `Bearer ${inMemoryAccessToken}`;
+        }
+
         if (body !== undefined) {
             fetchOpts.headers['Content-Type'] = 'application/json';
             fetchOpts.body = JSON.stringify(body);
         }
 
         const response = await fetch(url, fetchOpts);
-        const data = await response.json().catch(() => ({}));
+        const contentType = response.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+        const data = isJson ? await response.json().catch(() => ({})) : {};
+
+        if (data && data.accessToken) {
+            inMemoryAccessToken = data.accessToken;
+        }
 
         if (
             response.status === 401 &&
@@ -75,7 +98,15 @@
         }
 
         if (!response.ok) {
-            const err = new Error(data.error || `Request failed (${response.status})`);
+            let message = data.error;
+            if (!message) {
+                if (!isJson && (response.status === 404 || response.status === 405)) {
+                    message = `Backend API unreachable (HTTP ${response.status}). Make sure your Node.js/Express server is deployed and routing /api/*.`;
+                } else {
+                    message = `Request failed (HTTP ${response.status})`;
+                }
+            }
+            const err = new Error(message);
             err.status = response.status;
             err.details = data.details || null;
             throw err;
@@ -90,8 +121,20 @@
             refresh: () => request('/api/auth/refresh', { method: 'POST' }, false),
             register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
             login: (payload) => request('/api/auth/login', { method: 'POST', body: payload }),
-            logout: () => request('/api/auth/logout', { method: 'POST' }),
-            logoutAll: () => request('/api/auth/logout-all', { method: 'POST' }),
+            logout: async () => {
+                try {
+                    return await request('/api/auth/logout', { method: 'POST' });
+                } finally {
+                    inMemoryAccessToken = null;
+                }
+            },
+            logoutAll: async () => {
+                try {
+                    return await request('/api/auth/logout-all', { method: 'POST' });
+                } finally {
+                    inMemoryAccessToken = null;
+                }
+            },
             updateProfile: (payload) => request('/api/auth/profile', { method: 'PATCH', body: payload }),
             changePassword: (payload) => request('/api/auth/change-password', { method: 'POST', body: payload })
         },
