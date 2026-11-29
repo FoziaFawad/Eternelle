@@ -1,0 +1,2640 @@
+/* ================= ÉTERNELLE GEMS — MONGODB-BACKED MARKETPLACE APP ================= */
+(function () {
+    const JEWELRY_FALLBACK_SVG =
+        'data:image/svg+xml;utf8,' +
+        encodeURIComponent(
+            `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450"><rect width="600" height="450" fill="#121212"/><circle cx="300" cy="225" r="130" fill="none" stroke="#c59f5d" stroke-opacity="0.25" stroke-width="2"/><polygon points="240,165 360,165 405,220 300,335 195,220" fill="#090909" stroke="#dec79f" stroke-width="3"/><line x1="195" y1="220" x2="405" y2="220" stroke="#c59f5d" stroke-width="2"/><text x="300" y="390" text-anchor="middle" fill="#c59f5d" font-family="serif" font-size="18" letter-spacing="4">ÉTERNELLE GEMS</text></svg>`
+        );
+
+    window.JEWELRY_FALLBACK_SVG = JEWELRY_FALLBACK_SVG;
+
+    const AppState = {
+        route: 'showcase', // showcase | categories | product-detail | shops | auth | cart | checkout | dashboard
+        showcaseSlide: 0,
+        authTab: 'login', // login | register
+        registerRole: 'BUYER', // BUYER | SELLER
+
+        // Verified server session
+        user: null,
+        sellerShop: null,
+        sellerStats: null,
+        unreadNotifications: 0,
+        whatsappGateway: null,
+
+        // Dynamic DB data (ZERO hardcoded records)
+        productCategories: [],
+        shopCategories: [],
+        supportedMetals: [],
+        shops: [],
+        products: [],
+        activeProduct: null,
+        activeProductId: '',
+        productDetailQty: 1,
+        pendingCartAction: null,
+        selectedPaymentMethod: 'ESCROW_CARD',
+        cart: { items: [], itemCount: 0, subtotal: 0 },
+
+        // Portal datasets loaded from MongoDB
+        buyerOrders: [],
+        sellerProducts: [],
+        sellerOrders: [],
+        notifications: [],
+        adminOverview: null,
+        adminUsers: [],
+        adminOrders: [],
+        adminCategories: [],
+
+        // Filters
+        selectedCategory: 'All', // slug or 'All'
+        selectedMetal: 'All Metals',
+        selectedShopSlug: '',
+        selectedShopCategory: 'all',
+        searchQuery: '',
+        sortBy: 'default',
+
+        // Portal sub-tabs
+        buyerTab: 'orders',
+        sellerTab: 'inventory',
+        adminTab: 'shops',
+
+        loading: false
+    };
+
+    window.AppState = AppState;
+
+    function esc(val) {
+        return String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function formatMoney(n) {
+        return '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    }
+
+    function formatDate(d) {
+        if (!d) return '';
+        return new Date(d).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+    }
+
+    function showToast(msg, type = 'success') {
+        const stack = document.getElementById('toast-container');
+        if (!stack) return;
+        const el = document.createElement('div');
+        el.className = `toast-item ${type === 'error' ? 'error' : ''}`;
+        el.textContent = msg;
+        stack.appendChild(el);
+        setTimeout(() => el.remove(), 3800);
+    }
+    window.showToast = showToast;
+
+    function openModal(html) {
+        const root = document.getElementById('modal-root');
+        if (!root) return;
+        root.innerHTML = `
+            <div class="modal-dialog" role="dialog" aria-modal="true">
+                <button type="button" class="modal-close" aria-label="Close" onclick="closeModal()">&times;</button>
+                ${html}
+            </div>
+        `;
+        root.classList.add('open');
+    }
+    window.openModal = openModal;
+
+    function closeModal() {
+        const root = document.getElementById('modal-root');
+        if (!root) return;
+        root.classList.remove('open');
+        root.innerHTML = '';
+    }
+    window.closeModal = closeModal;
+
+    /* ================= HEADER & SESSION SYNC ================= */
+    function syncHeaderState() {
+        const badge = document.getElementById('header-bag-count');
+        const bagBtn = document.getElementById('header-bag-btn');
+        const authBtn = document.getElementById('nav-auth-btn');
+        const primaryCta = document.getElementById('header-primary-cta');
+
+        if (badge) badge.textContent = AppState.cart.itemCount || 0;
+
+        const user = AppState.user;
+        if (bagBtn) {
+            // Buyers & guests see shopping bag; Sellers & Admins manage their portals
+            bagBtn.style.display = user && (user.role === 'SELLER' || user.role === 'ADMIN') ? 'none' : 'inline-flex';
+        }
+
+        if (authBtn) {
+            if (user) {
+                const roleLabel = user.role === 'SELLER' ? 'Seller' : user.role === 'ADMIN' ? 'Admin' : 'Buyer';
+                const notifDot =
+                    user.role === 'SELLER' && AppState.unreadNotifications > 0
+                        ? ` <span class="notif-dot">${AppState.unreadNotifications}</span>`
+                        : '';
+                authBtn.innerHTML = `${esc(user.name.split(' ')[0])} (${roleLabel})${notifDot}`;
+                authBtn.dataset.route = 'dashboard';
+                authBtn.onclick = () => AppRouter.go('dashboard');
+            } else {
+                authBtn.textContent = 'Sign In / Join';
+                authBtn.dataset.route = 'auth';
+                authBtn.onclick = () => AppRouter.go('auth');
+            }
+        }
+
+        if (primaryCta) {
+            if (user && user.role === 'SELLER') {
+                primaryCta.innerHTML = AppState.sellerShop
+                    ? `Manage Shop <span class="btn-circle"></span>`
+                    : `Create Your Shop <span class="btn-circle"></span>`;
+                primaryCta.onclick = () => AppRouter.go('dashboard');
+            } else if (user && user.role === 'ADMIN') {
+                primaryCta.innerHTML = `Governance <span class="btn-circle"></span>`;
+                primaryCta.onclick = () => AppRouter.go('dashboard');
+            } else {
+                primaryCta.innerHTML = `Explore Boutique <span class="btn-circle"></span>`;
+                primaryCta.onclick = () => AppRouter.go('categories');
+            }
+        }
+    }
+
+    /* ================= DATA LOADERS (100% MONGODB) ================= */
+    async function restoreSession() {
+        try {
+            const data = await ApiClient.auth.me();
+            applySessionData(data);
+        } catch (err) {
+            if (err.status === 401) {
+                try {
+                    const refreshed = await ApiClient.auth.refresh();
+                    if (refreshed && refreshed.user) {
+                        applySessionData(refreshed);
+                        return;
+                    }
+                } catch {
+                    // Not signed in
+                }
+            }
+            clearLocalSession();
+        }
+    }
+
+    function applySessionData(data) {
+        AppState.user = data.user || null;
+        AppState.sellerShop = data.shop || null;
+        AppState.unreadNotifications = data.unreadNotifications || 0;
+        if (data.whatsappGateway) AppState.whatsappGateway = data.whatsappGateway;
+        syncHeaderState();
+    }
+
+    function clearLocalSession() {
+        AppState.user = null;
+        AppState.sellerShop = null;
+        AppState.sellerStats = null;
+        AppState.unreadNotifications = 0;
+        AppState.cart = { items: [], itemCount: 0, subtotal: 0 };
+        AppState.buyerOrders = [];
+        AppState.sellerProducts = [];
+        AppState.sellerOrders = [];
+        AppState.notifications = [];
+        syncHeaderState();
+    }
+
+    async function loadCategoriesAndMetals() {
+        const data = await ApiClient.categories.list();
+        AppState.productCategories = data.productCategories || [];
+        AppState.shopCategories = data.shopCategories || [];
+        AppState.supportedMetals = data.supportedMetals || [];
+    }
+
+    async function loadShops() {
+        const params = {};
+        if (AppState.selectedShopCategory && AppState.selectedShopCategory !== 'all') {
+            params.category = AppState.selectedShopCategory;
+        }
+        const data = await ApiClient.shops.list(params);
+        AppState.shops = data.shops || [];
+    }
+
+    async function loadProducts() {
+        const params = {};
+        if (AppState.selectedCategory && AppState.selectedCategory !== 'All') {
+            params.category = AppState.selectedCategory;
+        }
+        if (AppState.selectedMetal && AppState.selectedMetal !== 'All Metals') {
+            params.metal = AppState.selectedMetal;
+        }
+        if (AppState.selectedShopSlug) {
+            params.shopSlug = AppState.selectedShopSlug;
+        }
+        if (AppState.searchQuery.trim()) {
+            params.search = AppState.searchQuery.trim();
+        }
+        if (AppState.sortBy && AppState.sortBy !== 'default') {
+            params.sort = AppState.sortBy;
+        }
+        const data = await ApiClient.products.list(params);
+        AppState.products = data.products || [];
+    }
+
+    async function loadBuyerCart() {
+        if (!AppState.user || AppState.user.role !== 'BUYER') {
+            AppState.cart = { items: [], itemCount: 0, subtotal: 0 };
+            syncHeaderState();
+            return;
+        }
+        try {
+            AppState.cart = await ApiClient.cart.get();
+        } catch {
+            AppState.cart = { items: [], itemCount: 0, subtotal: 0 };
+        }
+        syncHeaderState();
+    }
+
+    async function loadDashboardData() {
+        if (!AppState.user) return;
+
+        if (AppState.user.role === 'BUYER') {
+            const data = await ApiClient.orders.myOrders();
+            AppState.buyerOrders = data.orders || [];
+        } else if (AppState.user.role === 'SELLER') {
+            await loadCategoriesAndMetals();
+            const shopRes = await ApiClient.shops.me();
+            AppState.sellerShop = shopRes.shop || null;
+            AppState.sellerStats = shopRes.stats || null;
+            AppState.whatsappGateway = shopRes.whatsappGateway || AppState.whatsappGateway;
+
+            if (AppState.sellerShop) {
+                const [prodRes, ordRes, notifRes] = await Promise.all([
+                    ApiClient.products.mine(),
+                    ApiClient.orders.shopOrders(),
+                    ApiClient.notifications.list()
+                ]);
+                AppState.sellerProducts = prodRes.products || [];
+                AppState.sellerOrders = ordRes.orders || [];
+                AppState.notifications = notifRes.notifications || [];
+                AppState.unreadNotifications = AppState.notifications.filter((n) => !n.read).length;
+            }
+            syncHeaderState();
+        } else if (AppState.user.role === 'ADMIN') {
+            const [ov, usersRes, ordRes, catsRes] = await Promise.all([
+                ApiClient.admin.overview(),
+                ApiClient.admin.users(),
+                ApiClient.admin.orders(),
+                ApiClient.categories.list({ includeInactive: 'true' })
+            ]);
+            AppState.adminOverview = ov;
+            AppState.adminUsers = usersRes.users || [];
+            AppState.adminOrders = ordRes.orders || [];
+            AppState.adminCategories = catsRes.categories || [];
+        }
+    }
+
+    /* ================= ROUTER ================= */
+    const AppRouter = {
+        async go(route, opts = {}) {
+            if (opts.category !== undefined) AppState.selectedCategory = opts.category;
+            if (opts.shopSlug !== undefined) AppState.selectedShopSlug = opts.shopSlug;
+            if (opts.shopCategory !== undefined) AppState.selectedShopCategory = opts.shopCategory;
+            if (opts.authTab !== undefined) AppState.authTab = opts.authTab;
+            if (opts.registerRole !== undefined) AppState.registerRole = opts.registerRole;
+            if (opts.productId !== undefined) {
+                AppState.activeProductId = opts.productId;
+                AppState.productDetailQty = 1;
+            }
+
+            if (route === 'dashboard' && !AppState.user) {
+                route = 'auth';
+                AppState.authTab = 'login';
+            }
+
+            if ((route === 'cart' || route === 'checkout') && AppState.user && AppState.user.role !== 'BUYER') {
+                showToast('Only Buyer accounts place orders. Sellers manage their shop from the Seller Studio.', 'error');
+                route = 'dashboard';
+            }
+
+            if (route === 'checkout' && !AppState.user) {
+                showToast('Please sign in or register as a Buyer to enter delivery details.', 'error');
+                route = 'auth';
+                AppState.authTab = 'register';
+                AppState.registerRole = 'BUYER';
+            }
+
+            AppState.route = route;
+
+            const isShowcase = route === 'showcase';
+            document.getElementById('showcase-stage')?.classList.toggle('hidden-stage', !isShowcase);
+            document.getElementById('slide-2-img')?.classList.toggle('hidden-stage', !isShowcase);
+            document.getElementById('showcase-controls')?.classList.toggle('hidden-stage', !isShowcase);
+
+            const overlay = document.getElementById('marketplace-overlay');
+            overlay?.classList.toggle('active', !isShowcase);
+            document.body.classList.toggle('modal-mode', !isShowcase);
+
+            const navActiveRoute = route === 'product-detail' ? 'categories' : route;
+            document.querySelectorAll('.header-nav .nav-link').forEach((btn) => {
+                btn.classList.toggle('active', btn.dataset.route === navActiveRoute);
+            });
+
+            if (isShowcase) {
+                if (typeof opts.slide === 'number' && window.scrollToMilestone) {
+                    window.scrollToMilestone(opts.slide);
+                }
+                return;
+            }
+
+            overlay?.scrollTo({ top: 0, behavior: 'auto' });
+            AppState.loading = true;
+            renderMarketplaceView();
+            try {
+                if (route === 'categories') {
+                    await Promise.all([loadCategoriesAndMetals(), loadShops(), loadProducts()]);
+                } else if (route === 'product-detail') {
+                    const id = AppState.activeProductId;
+                    if (!id) {
+                        AppState.route = 'categories';
+                        await Promise.all([loadCategoriesAndMetals(), loadShops(), loadProducts()]);
+                    } else {
+                        const [prodRes] = await Promise.all([
+                            ApiClient.products.get(id),
+                            AppState.products.length ? Promise.resolve() : loadProducts()
+                        ]);
+                        AppState.activeProduct = prodRes.product || null;
+                    }
+                } else if (route === 'shops') {
+                    await Promise.all([loadCategoriesAndMetals(), loadShops()]);
+                } else if (route === 'cart') {
+                    await loadBuyerCart();
+                } else if (route === 'checkout') {
+                    await loadBuyerCart();
+                    if (!AppState.cart.items.length) {
+                        showToast('Your cart is empty. Add a product first.', 'error');
+                        AppState.route = 'cart';
+                    }
+                } else if (route === 'dashboard') {
+                    await loadDashboardData();
+                }
+            } catch (err) {
+                showToast(err.message || 'Failed to load data from MongoDB.', 'error');
+            } finally {
+                AppState.loading = false;
+                renderMarketplaceView();
+            }
+        }
+    };
+    window.AppRouter = AppRouter;
+
+    window.viewProduct = function viewProduct(productId) {
+        AppRouter.go('product-detail', { productId });
+    };
+
+    window.adjustDetailQty = function adjustDetailQty(delta) {
+        const maxStock = Math.max(1, Number(AppState.activeProduct?.stock || 1));
+        AppState.productDetailQty = Math.max(1, Math.min(maxStock, (AppState.productDetailQty || 1) + delta));
+        renderMarketplaceView();
+    };
+
+    let searchDebounce = null;
+    window.handleCatalogSearch = function handleCatalogSearch(val) {
+        AppState.searchQuery = val;
+        clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(async () => {
+            try {
+                await loadProducts();
+                renderMarketplaceView();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }, 220);
+    };
+
+    window.applyCatalogFilter = async function applyCatalogFilter(patch) {
+        Object.assign(AppState, patch);
+        try {
+            await loadProducts();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.applyShopCategoryFilter = async function applyShopCategoryFilter(slug) {
+        AppState.selectedShopCategory = slug;
+        try {
+            await loadShops();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    /* ================= AUTH ACTIONS ================= */
+    window.updatePasswordStrengthUI = function updatePasswordStrengthUI(pw) {
+        const rules = {
+            len: pw.length >= 8,
+            upper: /[A-Z]/.test(pw),
+            lower: /[a-z]/.test(pw),
+            num: /[0-9]/.test(pw),
+            sym: /[^A-Za-z0-9]/.test(pw)
+        };
+        const passed = Object.values(rules).filter(Boolean).length;
+        const bar = document.getElementById('pw-strength-bar');
+        const label = document.getElementById('pw-strength-label');
+
+        if (bar) {
+            bar.style.width = `${(passed / 5) * 100}%`;
+            bar.style.background =
+                passed <= 2 ? '#ef4444' : passed <= 4 ? '#f59e0b' : '#22c55e';
+        }
+        if (label) {
+            label.textContent =
+                passed === 0
+                    ? 'Enter a strong password'
+                    : passed <= 2
+                        ? 'Weak'
+                        : passed <= 4
+                            ? 'Almost strong'
+                            : 'Production strong ✓';
+        }
+        for (const [key, ok] of Object.entries(rules)) {
+            const el = document.getElementById(`pw-rule-${key}`);
+            if (el) el.classList.toggle('met', ok);
+        }
+    };
+
+    window.togglePasswordVisibility = function togglePasswordVisibility(inputId, btn) {
+        const input = document.getElementById(inputId);
+        if (!input) return;
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        btn.textContent = showing ? 'Show' : 'Hide';
+    };
+
+    window.selectRegisterRole = function selectRegisterRole(role) {
+        AppState.registerRole = role;
+        renderMarketplaceView();
+    };
+
+    async function runPendingCartActionIfAny() {
+        const pending = AppState.pendingCartAction;
+        AppState.pendingCartAction = null;
+        if (!pending || !AppState.user || AppState.user.role !== 'BUYER') return false;
+        try {
+            const res = await ApiClient.cart.addItem(pending.productId, pending.qty || 1);
+            AppState.cart = { items: res.items, itemCount: res.itemCount, subtotal: res.subtotal };
+            syncHeaderState();
+            showToast(res.message || 'Item added to your cart.');
+            await AppRouter.go(pending.nextRoute || 'cart');
+            return true;
+        } catch (err) {
+            showToast(err.message || 'Could not add item to cart.', 'error');
+            return false;
+        }
+    }
+
+    window.submitLogin = async function submitLogin(form) {
+        const btn = form.querySelector('button[type="submit"]');
+        const prevText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Authenticating...';
+
+        try {
+            const data = await ApiClient.auth.login({
+                email: form.email.value.trim(),
+                password: form.password.value
+            });
+            applySessionData(data);
+            await loadBuyerCart();
+            showToast(data.message || 'Signed in successfully.');
+            if (data.user.role === 'BUYER') {
+                const redirected = await runPendingCartActionIfAny();
+                if (!redirected) AppRouter.go('categories');
+            } else {
+                AppState.pendingCartAction = null;
+                AppRouter.go('dashboard');
+            }
+        } catch (err) {
+            showToast(err.message || 'Sign in failed.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = prevText;
+        }
+    };
+
+    window.submitRegister = async function submitRegister(form) {
+        const password = form.password.value;
+        const confirmPassword = form.confirmPassword.value;
+        if (password !== confirmPassword) {
+            showToast('Passwords do not match.', 'error');
+            return;
+        }
+
+        const btn = form.querySelector('button[type="submit"]');
+        const prevText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Creating Account...';
+
+        try {
+            const payload = {
+                name: form.name.value.trim(),
+                email: form.email.value.trim(),
+                password,
+                confirmPassword,
+                role: AppState.registerRole,
+                whatsappNumber: form.whatsappNumber ? form.whatsappNumber.value.trim() : '',
+                phone: form.phone ? form.phone.value.trim() : '',
+                shippingAddress: form.shippingAddress ? form.shippingAddress.value.trim() : ''
+            };
+
+            const data = await ApiClient.auth.register(payload);
+            applySessionData(data);
+            await loadBuyerCart();
+            showToast(data.message || 'Account created!');
+
+            if (data.user.role === 'SELLER') {
+                AppState.pendingCartAction = null;
+                AppRouter.go('dashboard');
+            } else {
+                const redirected = await runPendingCartActionIfAny();
+                if (!redirected) AppRouter.go('categories');
+            }
+        } catch (err) {
+            showToast(err.message || 'Registration failed.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = prevText;
+        }
+    };
+
+    window.logoutUser = async function logoutUser(allDevices = false) {
+        try {
+            if (allDevices) await ApiClient.auth.logoutAll();
+            else await ApiClient.auth.logout();
+        } catch {
+            // Ignore
+        }
+        clearLocalSession();
+        showToast(allDevices ? 'Signed out of all devices.' : 'Signed out securely.');
+        AppRouter.go('auth', { authTab: 'login' });
+    };
+
+    /* ================= BUYER CART & CHECKOUT ACTIONS ================= */
+    window.addToBag = async function addToBag(productId, qty = 1, nextRoute = 'cart') {
+        const safeQty = Math.max(1, parseInt(qty, 10) || 1);
+        if (!AppState.user) {
+            AppState.pendingCartAction = { productId, qty: safeQty, nextRoute };
+            showToast('Sign in or register as a Buyer — your item will be added to your cart right away.', 'error');
+            AppRouter.go('auth', { authTab: 'register', registerRole: 'BUYER' });
+            return;
+        }
+        if (AppState.user.role !== 'BUYER') {
+            showToast('Seller & Admin accounts cannot place orders. Sign in with a Buyer account to shop.', 'error');
+            return;
+        }
+        try {
+            const data = await ApiClient.cart.addItem(productId, safeQty);
+            AppState.cart = { items: data.items, itemCount: data.itemCount, subtotal: data.subtotal };
+            syncHeaderState();
+            showToast(data.message || 'Added to your cart.');
+            await AppRouter.go(nextRoute || 'cart');
+        } catch (err) {
+            showToast(err.message || 'Could not add item.', 'error');
+        }
+    };
+
+    window.updateBagQty = async function updateBagQty(productId, nextQty) {
+        try {
+            const data = await ApiClient.cart.setQty(productId, nextQty);
+            AppState.cart = { items: data.items, itemCount: data.itemCount, subtotal: data.subtotal };
+            syncHeaderState();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.selectPaymentMethod = function selectPaymentMethod(method) {
+        AppState.selectedPaymentMethod = method;
+        document.querySelectorAll('.payment-choice-card').forEach((el) => {
+            el.classList.toggle('selected', el.dataset.method === method);
+        });
+        const hidden = document.getElementById('checkout-payment-method');
+        if (hidden) hidden.value = method;
+    };
+
+    window.placeEscrowOrder = async function placeEscrowOrder(form) {
+        const btn = form.querySelector('button[type="submit"]');
+        const prevText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Completing Order & Notifying Seller...';
+
+        try {
+            const street = (form.streetAddress?.value || '').trim();
+            const city = (form.city?.value || '').trim();
+            const postal = (form.postalCode?.value || '').trim();
+            const country = (form.country?.value || '').trim();
+            const composedAddress = [street, city, postal, country].filter(Boolean).join(', ');
+            const finalAddress = composedAddress || (form.shippingAddress?.value || '').trim();
+
+            const data = await ApiClient.orders.place({
+                buyerName: form.buyerName.value.trim(),
+                buyerEmail: form.buyerEmail.value.trim(),
+                buyerPhone: form.buyerPhone.value.trim(),
+                shippingAddress: finalAddress,
+                notes: (form.notes?.value || '').trim(),
+                paymentMethod: form.paymentMethod ? form.paymentMethod.value : AppState.selectedPaymentMethod
+            });
+
+            AppState.cart = { items: [], itemCount: 0, subtotal: 0 };
+            if (AppState.user) {
+                AppState.user.phone = form.buyerPhone.value.trim();
+                AppState.user.shippingAddress = finalAddress;
+            }
+            syncHeaderState();
+
+            // Redirect user back to the Home Page immediately on order completion
+            await AppRouter.go('showcase', { slide: 0 });
+            showToast(`Order ${data.order.orderNumber} completed! Welcome back home.`);
+            openOrderConfirmationModal(data.order, data.shopOrders || []);
+        } catch (err) {
+            showToast(err.message || 'Order checkout failed.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = prevText;
+        }
+    };
+
+    function openOrderConfirmationModal(order, shopOrders) {
+        openModal(`
+            <div style="padding-top:6px;">
+                <span class="mp-kicker">Order Complete &bull; Seller WhatsApp Alerts Dispatched</span>
+                <h3 style="font-family:'Italiana',serif; font-size:32px; color:#fff6ed; margin-bottom:8px;">Thank You! Order ${esc(order.orderNumber)} Placed</h3>
+                <p style="font-size:13px; color:#d1d5db; margin-bottom:18px; line-height:1.6;">
+                    Total Paid: <strong style="color:#dec79f;">${formatMoney(order.total)}</strong> &bull;
+                    Delivering to: <span style="color:#fff6ed;">${esc(order.shippingAddress)}</span>
+                </p>
+
+                <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:20px;">
+                    ${shopOrders
+                        .map((so) => {
+                            const wa = so.whatsappNotification || {};
+                            const isSent = wa.status === 'SENT';
+                            return `
+                                <div style="padding:16px; border-radius:16px; background:#0a0a0a; border:1px solid rgba(37, 211, 102, 0.35);">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                                        <strong style="color:#fff6ed;">${esc(so.shopName)} (${esc(so.subOrderNumber)})</strong>
+                                        <span class="wa-badge ${isSent ? 'sent' : 'ready'}">
+                                            ${isSent ? `WhatsApp Sent (${esc(wa.provider)}) ✓` : 'WhatsApp Order Alert Ready'}
+                                        </span>
+                                    </div>
+                                    <div style="font-size:12px; color:#9ca3af; margin-bottom:10px;">
+                                        Seller WhatsApp: <strong style="color:#25d366;">${esc(wa.recipientNumber || 'Configured')}</strong> &bull;
+                                        Subtotal: <strong style="color:#dec79f;">${formatMoney(so.grossAmount)}</strong>
+                                    </div>
+                                    ${
+                                        wa.waLink
+                                            ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="display:inline-flex; text-decoration:none;">
+                                                Open Seller WhatsApp Alert &rarr;
+                                               </a>`
+                                            : ''
+                                    }
+                                </div>
+                            `;
+                        })
+                        .join('')}
+                </div>
+
+                <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                    <button type="button" class="btn-gold" style="flex:1; padding:13px;" onclick="closeModal()">Continue on Home Page</button>
+                    <button type="button" class="btn-outline" style="flex:0 0 auto; padding:13px 18px;" onclick="closeModal(); AppRouter.go('dashboard');">Track My Order</button>
+                </div>
+            </div>
+        `);
+    }
+
+    /* ================= SELLER ACTIONS ================= */
+    window.submitCreateShop = async function submitCreateShop(form) {
+        const btn = form.querySelector('button[type="submit"]');
+        const prev = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Launching Shop...';
+
+        try {
+            const data = await ApiClient.shops.create({
+                name: form.name.value.trim(),
+                categoryId: form.categoryId.value,
+                origin: form.origin.value.trim(),
+                whatsappNumber: form.whatsappNumber.value.trim(),
+                description: form.description.value.trim(),
+                specialties: form.specialties.value.trim(),
+                address: form.address.value.trim(),
+                contactEmail: form.contactEmail.value.trim(),
+                banner: form.banner.value.trim()
+            });
+            AppState.sellerShop = data.shop;
+            showToast(data.message || 'Shop created!');
+            await loadDashboardData();
+            syncHeaderState();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message || 'Could not create shop.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = prev;
+        }
+    };
+
+    window.submitUpdateShop = async function submitUpdateShop(form) {
+        const btn = form.querySelector('button[type="submit"]');
+        const prev = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Saving Changes...';
+
+        try {
+            const data = await ApiClient.shops.updateMe({
+                name: form.name.value.trim(),
+                categoryId: form.categoryId.value,
+                origin: form.origin.value.trim(),
+                whatsappNumber: form.whatsappNumber.value.trim(),
+                description: form.description.value.trim(),
+                specialties: form.specialties.value.trim(),
+                address: form.address.value.trim(),
+                contactEmail: form.contactEmail.value.trim(),
+                banner: form.banner.value.trim()
+            });
+            AppState.sellerShop = data.shop;
+            if (AppState.user) AppState.user.whatsappNumber = data.shop.whatsappNumber;
+            showToast(data.message || 'Shop settings saved.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message || 'Update failed.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = prev;
+        }
+    };
+
+    window.openProductFormModal = function openProductFormModal(productId = null) {
+        const existing = productId ? AppState.sellerProducts.find((p) => p.id === productId) : null;
+        const cats = AppState.productCategories;
+        const metals = AppState.supportedMetals.length
+            ? AppState.supportedMetals
+            : ['18K Yellow Gold', '18K White Gold', '18K Rose Gold', 'Platinum', 'Silver 925'];
+
+        openModal(`
+            <form onsubmit="event.preventDefault(); submitProductForm(this, '${existing ? esc(existing.id) : ''}');" style="padding-top:6px;">
+                <span class="mp-kicker">${esc(AppState.sellerShop?.name || 'Seller Inventory')}</span>
+                <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:18px;">
+                    ${existing ? 'Edit Jewelry Piece' : 'Publish New Jewelry Piece'}
+                </h3>
+                <div class="field-group">
+                    <label class="field-label">Piece Title *</label>
+                    <input type="text" name="title" required value="${esc(existing?.title || '')}" placeholder="Royal Swat Emerald Ring" class="luxury-input" style="width:100%;">
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Price (USD) *</label>
+                        <input type="number" name="price" required min="1" step="0.01" value="${esc(existing?.price || '')}" placeholder="9500" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Stock Quantity *</label>
+                        <input type="number" name="stock" required min="0" step="1" value="${esc(existing?.stock ?? 3)}" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Product Category (DB) *</label>
+                        <select name="categoryId" required class="luxury-select" style="width:100%;">
+                            ${cats
+                                .map(
+                                    (c) =>
+                                        `<option value="${esc(c.id)}" ${existing?.categoryId === c.id ? 'selected' : ''}>${esc(c.name)} — ${esc(c.label)}</option>`
+                                )
+                                .join('')}
+                        </select>
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Metal *</label>
+                        <select name="metal" required class="luxury-select" style="width:100%;">
+                            ${metals
+                                .map(
+                                    (m) =>
+                                        `<option value="${esc(m)}" ${existing?.metal === m ? 'selected' : ''}>${esc(m)}</option>`
+                                )
+                                .join('')}
+                        </select>
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field-group">
+                        <label class="field-label">Carat / Weight *</label>
+                        <input type="text" name="carat" required value="${esc(existing?.carat || '')}" placeholder="2.5 ct" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Certificate / Hallmark</label>
+                        <input type="text" name="hallmark" value="${esc(existing?.hallmark || '')}" placeholder="GIA-8841209 (auto if blank)" class="luxury-input" style="width:100%;">
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Product Image URL (Optional)</label>
+                    <input type="url" name="image" value="${esc(existing?.image || '')}" placeholder="https://images.unsplash.com/..." class="luxury-input" style="width:100%;">
+                </div>
+                <div class="field-group">
+                    <label class="field-label">Description *</label>
+                    <textarea name="description" rows="3" required class="luxury-input" style="width:100%;" placeholder="Describe gemstone origin, cut, clarity, and metalwork...">${esc(existing?.description || '')}</textarea>
+                </div>
+                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">
+                    ${existing ? 'Save Piece Updates' : 'Publish to MongoDB Catalog'}
+                </button>
+            </form>
+        `);
+    };
+
+    window.submitProductForm = async function submitProductForm(form, productId) {
+        const payload = {
+            title: form.title.value.trim(),
+            price: Number(form.price.value),
+            stock: parseInt(form.stock.value, 10),
+            categoryId: form.categoryId.value,
+            metal: form.metal.value,
+            carat: form.carat.value.trim(),
+            hallmark: form.hallmark.value.trim(),
+            image: form.image.value.trim(),
+            description: form.description.value.trim()
+        };
+        try {
+            if (productId) {
+                await ApiClient.products.update(productId, payload);
+                showToast('Product updated in MongoDB.');
+            } else {
+                await ApiClient.products.create(payload);
+                showToast('New piece published to your shop!');
+            }
+            closeModal();
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message || 'Could not save product.', 'error');
+        }
+    };
+
+    window.deleteSellerProduct = async function deleteSellerProduct(productId, title) {
+        if (!window.confirm(`Remove "${title}" from your shop inventory?`)) return;
+        try {
+            await ApiClient.products.remove(productId);
+            showToast('Piece removed from MongoDB.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.updateSellerOrderStatus = async function updateSellerOrderStatus(subOrderId, status) {
+        try {
+            const res = await ApiClient.orders.updateShopOrderStatus(subOrderId, status);
+            showToast(res.message || 'Order status updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.resendOrderWhatsApp = async function resendOrderWhatsApp(subOrderId) {
+        try {
+            const res = await ApiClient.orders.resendWhatsApp(subOrderId);
+            showToast(res.message || 'WhatsApp notification triggered.');
+            await loadDashboardData();
+            renderMarketplaceView();
+            if (res.whatsappNotification) {
+                openWhatsAppPreviewModal(res.whatsappNotification, 'Order WhatsApp Notification');
+            }
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.sendTestWhatsApp = async function sendTestWhatsApp() {
+        try {
+            const res = await ApiClient.notifications.testWhatsApp();
+            showToast(res.message || 'Test alert dispatched.');
+            await loadDashboardData();
+            renderMarketplaceView();
+            if (res.dispatch) {
+                openWhatsAppPreviewModal(res.dispatch, 'WhatsApp Connection Test');
+            }
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.openWhatsAppPreviewModal = function openWhatsAppPreviewModal(wa, heading = 'WhatsApp Order Notification') {
+        openModal(`
+            <div style="padding-top:6px;">
+                <span class="mp-kicker">WhatsApp Notification Payload</span>
+                <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:10px;">${esc(heading)}</h3>
+                <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:14px; font-size:12px; color:#d1d5db;">
+                    <span>To: <strong style="color:#25d366;">${esc(wa.recipientNumber || '')}</strong></span>
+                    <span>&bull; Provider: <strong>${esc(wa.provider || 'WHATSAPP_LINK')}</strong></span>
+                    <span class="wa-badge ${wa.status === 'SENT' ? 'sent' : wa.status === 'FAILED' ? 'failed' : 'ready'}">${esc(wa.status || wa.deliveryStatus || 'READY_LINK')}</span>
+                </div>
+                ${wa.error ? `<div style="padding:10px 12px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.5); color:#fecaca; font-size:12px; margin-bottom:12px;">${esc(wa.error)}</div>` : ''}
+                <pre class="wa-preview-box">${esc(wa.messageText || wa.message || '')}</pre>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px;">
+                    ${
+                        wa.waLink
+                            ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; flex:1; justify-content:center;">Open &amp; Send in WhatsApp &rarr;</a>`
+                            : ''
+                    }
+                    <button type="button" class="btn-outline" onclick="closeModal()">Close</button>
+                </div>
+            </div>
+        `);
+    };
+
+    window.markAllNotificationsRead = async function markAllNotificationsRead() {
+        try {
+            await ApiClient.notifications.markAllRead();
+            AppState.unreadNotifications = 0;
+            AppState.notifications.forEach((n) => (n.read = true));
+            syncHeaderState();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    /* ================= PROFILE & PASSWORD SECURITY ================= */
+    window.submitProfileUpdate = async function submitProfileUpdate(form) {
+        try {
+            const data = await ApiClient.auth.updateProfile({
+                name: form.name.value.trim(),
+                phone: form.phone ? form.phone.value.trim() : undefined,
+                whatsappNumber: form.whatsappNumber ? form.whatsappNumber.value.trim() : undefined,
+                shippingAddress: form.shippingAddress ? form.shippingAddress.value.trim() : undefined
+            });
+            applySessionData(data);
+            showToast(data.message || 'Profile saved to MongoDB.');
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.submitPasswordChange = async function submitPasswordChange(form) {
+        if (form.newPassword.value !== form.confirmPassword.value) {
+            showToast('New passwords do not match.', 'error');
+            return;
+        }
+        try {
+            const res = await ApiClient.auth.changePassword({
+                currentPassword: form.currentPassword.value,
+                newPassword: form.newPassword.value,
+                confirmPassword: form.confirmPassword.value
+            });
+            form.reset();
+            showToast(res.message || 'Password changed securely.');
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    /* ================= ADMIN ACTIONS ================= */
+    window.adminSetShopStatus = async function adminSetShopStatus(shopId, status) {
+        try {
+            const res = await ApiClient.shops.setStatus(shopId, status);
+            showToast(res.message || 'Shop status updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminSetUserStatus = async function adminSetUserStatus(userId, status) {
+        try {
+            const res = await ApiClient.admin.setUserStatus(userId, status);
+            showToast(res.message || 'User status updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminCreateCategory = async function adminCreateCategory(form) {
+        try {
+            await ApiClient.categories.create({
+                name: form.name.value.trim(),
+                type: form.type.value,
+                label: form.label.value.trim() || form.name.value.trim(),
+                subtitle: form.subtitle.value.trim(),
+                image: form.image.value.trim()
+            });
+            form.reset();
+            showToast('Category added to MongoDB.');
+            await Promise.all([loadCategoriesAndMetals(), loadDashboardData()]);
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminToggleCategory = async function adminToggleCategory(catId, isActive) {
+        try {
+            await ApiClient.categories.update(catId, { isActive });
+            showToast(`Category ${isActive ? 'activated' : 'archived'}.`);
+            await Promise.all([loadCategoriesAndMetals(), loadDashboardData()]);
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    window.adminSaveSettings = async function adminSaveSettings(form) {
+        try {
+            const res = await ApiClient.admin.updateSettings({
+                commissionRate: Number(form.commissionRate.value),
+                listingFee: Number(form.listingFee.value)
+            });
+            showToast(res.message || 'Settings updated.');
+            await loadDashboardData();
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    /* ================= PRODUCT & MOBILE MODALS ================= */
+    window.openMobileNavModal = function openMobileNavModal() {
+        const user = AppState.user;
+        openModal(`
+            <div style="display:flex; flex-direction:column; gap:12px; padding-top:12px;">
+                <span class="mp-kicker">Navigation</span>
+                <button type="button" class="btn-outline" onclick="closeModal(); AppRouter.go('showcase', { slide: 0 });">3D Showcase</button>
+                <button type="button" class="btn-outline" onclick="closeModal(); AppRouter.go('categories');">Product Categories</button>
+                <button type="button" class="btn-outline" onclick="closeModal(); AppRouter.go('shops');">Shops &amp; Ateliers</button>
+                ${
+                    user
+                        ? `<button type="button" class="btn-outline" onclick="closeModal(); AppRouter.go('dashboard');">${esc(user.name)} (${esc(user.role)})</button>`
+                        : `<button type="button" class="btn-outline" onclick="closeModal(); AppRouter.go('auth');">Sign In / Create Account</button>`
+                }
+                ${
+                    !user || user.role === 'BUYER'
+                        ? `<button type="button" class="btn-gold" onclick="closeModal(); AppRouter.go('cart');">Shopping Bag (${AppState.cart.itemCount})</button>`
+                        : ''
+                }
+            </div>
+        `);
+    };
+
+    window.openProductModal = function openProductModal(productId) {
+        const p =
+            AppState.products.find((item) => item.id === productId) ||
+            AppState.sellerProducts.find((item) => item.id === productId);
+        if (!p) return;
+        const canBuy = !AppState.user || AppState.user.role === 'BUYER';
+        openModal(`
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:24px; align-items:center;">
+                <img src="${esc(p.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(p.title)}" style="width:100%; border-radius:18px; aspect-ratio:1/1; object-fit:cover; border:1px solid rgba(197,159,93,0.3);">
+                <div>
+                    <span class="mp-kicker">${esc(p.shopName)} &bull; ${esc(p.categoryName)}</span>
+                    <h3 style="font-family:'Italiana',serif; font-size:32px; color:#fff6ed; line-height:1.1; margin-bottom:10px;">${esc(p.title)}</h3>
+                    <div style="font-size:22px; color:#dec79f; font-weight:600; margin-bottom:14px;">${formatMoney(p.price)}</div>
+                    <p style="font-size:13px; color:#d1d5db; line-height:1.7; margin-bottom:16px;">${esc(p.description)}</p>
+                    <div style="font-size:12px; color:#9ca3af; border-top:1px solid rgba(255,255,255,0.1); border-bottom:1px solid rgba(255,255,255,0.1); padding:10px 0; margin-bottom:18px;">
+                        Metal: <strong style="color:#fff6ed;">${esc(p.metal)}</strong> &bull;
+                        Carat: <strong style="color:#fff6ed;">${esc(p.carat)}</strong> &bull;
+                        Report: <strong style="color:#dec79f;">${esc(p.hallmark)}</strong> &bull;
+                        Stock: <strong style="color:${p.stock > 0 ? '#86efac' : '#fca5a5'};">${p.stock}</strong>
+                    </div>
+                    ${
+                        canBuy
+                            ? `<button type="button" class="btn-gold" style="width:100%; padding:13px;" ${p.stock <= 0 ? 'disabled' : ''} onclick="addToBag('${esc(p.id)}'); closeModal();">
+                                ${p.stock > 0 ? 'Add to Shopping Bag' : 'Out of Stock'}
+                               </button>`
+                            : `<div style="font-size:12px; color:#9ca3af; text-align:center; padding:10px; border-radius:12px; background:rgba(255,255,255,0.04);">Signed in as ${esc(AppState.user.role)} — switch to a Buyer account to purchase pieces.</div>`
+                    }
+                </div>
+            </div>
+        `);
+    };
+
+    /* ================= VIEW RENDERERS ================= */
+    function renderMarketplaceView() {
+        const overlay = document.getElementById('marketplace-overlay');
+        if (!overlay) return;
+
+        const active = document.activeElement;
+        const restoreSearch = active && active.id === 'catalog-search-input';
+        const cursorPos = restoreSearch ? active.selectionStart : null;
+
+        if (AppState.loading && AppState.route !== 'auth') {
+            overlay.innerHTML = `
+                <div class="mp-container">
+                    <div class="panel-card" style="text-align:center; padding:72px 24px;">
+                        <div class="spinner-gold"></div>
+                        <p style="color:#dec79f; font-size:13px; letter-spacing:2px; text-transform:uppercase; margin-top:14px;">Loading live data from MongoDB...</p>
+                    </div>
+                </div>
+            `;
+            return;
+        }
+
+        if (AppState.route === 'categories') overlay.innerHTML = renderProductCategoriesView();
+        else if (AppState.route === 'product-detail') overlay.innerHTML = renderProductDetailView();
+        else if (AppState.route === 'shops') overlay.innerHTML = renderShopsCategoriesView();
+        else if (AppState.route === 'auth') overlay.innerHTML = renderAuthView();
+        else if (AppState.route === 'cart') overlay.innerHTML = renderCartView();
+        else if (AppState.route === 'checkout') overlay.innerHTML = renderCheckoutView();
+        else if (AppState.route === 'dashboard') overlay.innerHTML = renderDashboardView();
+
+        if (restoreSearch) {
+            const input = document.getElementById('catalog-search-input');
+            if (input) {
+                input.focus();
+                if (cursorPos !== null) input.setSelectionRange(cursorPos, cursorPos);
+            }
+        }
+    }
+    window.renderMarketplaceView = renderMarketplaceView;
+
+    function renderProductCategoriesView() {
+        const cats = AppState.productCategories;
+        const shops = AppState.shops;
+        const products = AppState.products;
+        const metals = ['All Metals', ...(AppState.supportedMetals || [])];
+        const activeShop = shops.find((s) => s.slug === AppState.selectedShopSlug);
+        const canBuy = !AppState.user || AppState.user.role === 'BUYER';
+
+        return `
+            <div class="mp-container">
+                <div class="mp-header">
+                    <div>
+                        <span class="mp-kicker">${activeShop ? `${esc(activeShop.name)} Collection` : 'Live MongoDB Catalog'}</span>
+                        <h1 class="mp-title">${activeShop ? esc(activeShop.name) : 'Product Categories'}</h1>
+                        <p class="mp-subtitle">
+                            ${activeShop ? esc(activeShop.description) : 'Every category, shop, and certified jewelry piece below is served live from MongoDB Atlas.'}
+                        </p>
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        ${activeShop ? `<button type="button" class="icon-pill-btn" onclick="applyCatalogFilter({ selectedShopSlug: '' })">All Shops</button>` : ''}
+                        <button type="button" class="icon-pill-btn" onclick="AppRouter.go('showcase', { slide: 0 })">&larr; 3D Stage</button>
+                    </div>
+                </div>
+
+                <!-- Dynamic Category Cards from MongoDB -->
+                <div class="category-cards-grid">
+                    ${cats
+                        .map((cat) => {
+                            const isSel = AppState.selectedCategory === cat.slug;
+                            return `
+                                <button type="button" class="category-card ${isSel ? 'selected' : ''}" onclick="applyCatalogFilter({ selectedCategory: AppState.selectedCategory === '${esc(cat.slug)}' ? 'All' : '${esc(cat.slug)}' })">
+                                    <img src="${esc(cat.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(cat.label || cat.name)}">
+                                    <div class="category-card-scrim"></div>
+                                    <div class="category-card-body">
+                                        <span class="category-card-count">${cat.itemCount || 0} Piece${cat.itemCount === 1 ? '' : 's'}</span>
+                                        <div class="category-card-name">${esc(cat.label || cat.name)}</div>
+                                    </div>
+                                </button>
+                            `;
+                        })
+                        .join('')}
+                </div>
+
+                <!-- Filter Bar -->
+                <div class="filter-toolbar">
+                    <div class="pill-group">
+                        <button type="button" class="filter-pill ${AppState.selectedCategory === 'All' ? 'active' : ''}" onclick="applyCatalogFilter({ selectedCategory: 'All' })">All</button>
+                        ${cats
+                            .map(
+                                (cat) => `
+                                <button type="button" class="filter-pill ${AppState.selectedCategory === cat.slug ? 'active' : ''}" onclick="applyCatalogFilter({ selectedCategory: '${esc(cat.slug)}' })">${esc(cat.name)}</button>
+                            `
+                            )
+                            .join('')}
+                    </div>
+                    <div class="filter-inputs">
+                        <input id="catalog-search-input" type="text" class="luxury-input" placeholder="Search jewelry..." value="${esc(AppState.searchQuery)}" oninput="handleCatalogSearch(this.value)">
+                        <select class="luxury-select" onchange="applyCatalogFilter({ selectedShopSlug: this.value })">
+                            <option value="">All Shops</option>
+                            ${shops
+                                .map(
+                                    (s) =>
+                                        `<option value="${esc(s.slug)}" ${AppState.selectedShopSlug === s.slug ? 'selected' : ''}>${esc(s.name)}</option>`
+                                )
+                                .join('')}
+                        </select>
+                        <select class="luxury-select" onchange="applyCatalogFilter({ selectedMetal: this.value })">
+                            ${metals
+                                .map(
+                                    (m) =>
+                                        `<option value="${esc(m)}" ${AppState.selectedMetal === m ? 'selected' : ''}>${esc(m)}</option>`
+                                )
+                                .join('')}
+                        </select>
+                        <select class="luxury-select" onchange="applyCatalogFilter({ sortBy: this.value })">
+                            <option value="default" ${AppState.sortBy === 'default' ? 'selected' : ''}>Featured Order</option>
+                            <option value="price-asc" ${AppState.sortBy === 'price-asc' ? 'selected' : ''}>Price: Low to High</option>
+                            <option value="price-desc" ${AppState.sortBy === 'price-desc' ? 'selected' : ''}>Price: High to Low</option>
+                            <option value="newest" ${AppState.sortBy === 'newest' ? 'selected' : ''}>Newest Arrivals</option>
+                        </select>
+                        <button type="button" class="filter-pill" onclick="applyCatalogFilter({ selectedCategory: 'All', selectedMetal: 'All Metals', selectedShopSlug: '', searchQuery: '', sortBy: 'default' })">Reset</button>
+                    </div>
+                </div>
+
+                ${
+                    products.length === 0
+                        ? `
+                    <div class="panel-card" style="text-align:center; padding:56px 24px;">
+                        <p style="color:#9ca3af; margin-bottom:16px;">No jewelry pieces match your current filters.</p>
+                        <button type="button" class="btn-gold" onclick="applyCatalogFilter({ selectedCategory: 'All', selectedMetal: 'All Metals', selectedShopSlug: '', searchQuery: '', sortBy: 'default' })">Show All Pieces</button>
+                    </div>
+                `
+                        : `
+                    <div class="products-grid">
+                        ${products
+                            .map(
+                                (p) => `
+                            <article class="product-card">
+                                <div>
+                                    <div class="product-media" style="cursor:pointer;" onclick="viewProduct('${esc(p.id)}')">
+                                        <img src="${esc(p.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(p.title)}">
+                                        <span class="product-badge-left">${esc(p.metal)}</span>
+                                        <span class="product-badge-right">${esc(p.carat)}</span>
+                                    </div>
+                                    <div class="product-body">
+                                        <button type="button" class="product-shop-link" onclick="applyCatalogFilter({ selectedShopSlug: '${esc(p.shopSlug)}' })">${esc(p.shopName)}</button>
+                                        <h3 class="product-title" style="cursor:pointer;" onclick="viewProduct('${esc(p.id)}')">${esc(p.title)}</h3>
+                                        <div class="product-meta">
+                                            <span class="product-price">${formatMoney(p.price)}</span>
+                                            <span class="product-cert">${esc(p.hallmark)} &bull; ${p.stock > 0 ? `${p.stock} in stock` : 'Sold Out'}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="product-actions">
+                                    <button type="button" class="btn-outline" onclick="viewProduct('${esc(p.id)}')">View Product</button>
+                                    ${
+                                        canBuy
+                                            ? `<button type="button" class="btn-gold" ${p.stock <= 0 ? 'disabled' : ''} onclick="addToBag('${esc(p.id)}', 1, 'cart')">${p.stock > 0 ? 'Add to Cart' : 'Sold Out'}</button>`
+                                            : `<button type="button" class="btn-outline" onclick="AppRouter.go('dashboard')">Seller Studio</button>`
+                                    }
+                                </div>
+                            </article>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                `
+                }
+            </div>
+        `;
+    }
+
+    function renderCheckoutStepper(activeStep) {
+        const steps = [
+            { num: 1, label: 'Browse Products', action: "AppRouter.go('categories')" },
+            { num: 2, label: 'View Product', action: AppState.activeProductId ? `viewProduct('${esc(AppState.activeProductId)}')` : "AppRouter.go('categories')" },
+            { num: 3, label: 'Shopping Cart', action: "AppRouter.go('cart')" },
+            { num: 4, label: 'Delivery Details', action: AppState.cart.items.length ? "AppRouter.go('checkout')" : "AppRouter.go('cart')" }
+        ];
+        return `
+            <div class="ecom-stepper">
+                ${steps
+                    .map((st, idx) => {
+                        const isDone = st.num < activeStep;
+                        const isCurrent = st.num === activeStep;
+                        return `
+                            <button type="button" class="ecom-step ${isCurrent ? 'active' : ''} ${isDone ? 'done' : ''}" onclick="${st.action}">
+                                <span class="ecom-step-num">${isDone ? '✓' : st.num}</span>
+                                <span class="ecom-step-label">${st.label}</span>
+                            </button>
+                            ${idx < steps.length - 1 ? '<span class="ecom-step-line"></span>' : ''}
+                        `;
+                    })
+                    .join('')}
+            </div>
+        `;
+    }
+
+    function renderProductDetailView() {
+        const p = AppState.activeProduct;
+        if (!p) {
+            return `
+                <div class="mp-container">
+                    <div class="panel-card" style="text-align:center; padding:64px 24px;">
+                        <p style="color:#9ca3af; margin-bottom:16px;">Product not found.</p>
+                        <button type="button" class="btn-gold" onclick="AppRouter.go('categories')">Back to Catalog</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        const canBuy = !AppState.user || AppState.user.role === 'BUYER';
+        const qty = Math.max(1, Math.min(Math.max(1, p.stock), AppState.productDetailQty || 1));
+        const related = (AppState.products || [])
+            .filter((item) => item.id !== p.id && (item.shopSlug === p.shopSlug || item.categoryId === p.categoryId))
+            .slice(0, 3);
+
+        return `
+            <div class="mp-container">
+                ${renderCheckoutStepper(2)}
+
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:24px;">
+                    <div style="font-size:12px; color:#9ca3af;">
+                        <button type="button" class="crumb-link" onclick="AppRouter.go('showcase', { slide: 0 })">Home</button> /
+                        <button type="button" class="crumb-link" onclick="AppRouter.go('categories', { category: 'All', shopSlug: '' })">Catalog</button> /
+                        <button type="button" class="crumb-link" onclick="AppRouter.go('categories', { category: '${esc(p.categorySlug || 'All')}', shopSlug: '' })">${esc(p.categoryName)}</button> /
+                        <span style="color:#dec79f;">${esc(p.title)}</span>
+                    </div>
+                    <button type="button" class="icon-pill-btn" onclick="AppRouter.go('categories')">&larr; Back to Products</button>
+                </div>
+
+                <div class="product-detail-shell">
+                    <div class="product-detail-media">
+                        <img src="${esc(p.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(p.title)}">
+                        <span class="product-badge-left">${esc(p.metal)}</span>
+                        <span class="product-badge-right">${esc(p.carat)}</span>
+                    </div>
+
+                    <div class="product-detail-info">
+                        <button type="button" class="product-shop-link" style="font-size:11px;" onclick="AppRouter.go('categories', { category: 'All', shopSlug: '${esc(p.shopSlug)}' })">
+                            Sold by ${esc(p.shopName)} ${p.shopOrigin ? `&bull; ${esc(p.shopOrigin)}` : ''} &rarr;
+                        </button>
+                        <h1 class="mp-title" style="font-size:clamp(32px, 3.8vw, 52px); margin-top:4px; margin-bottom:14px;">${esc(p.title)}</h1>
+
+                        <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap; margin-bottom:20px;">
+                            <div style="font-size:30px; font-weight:600; color:#dec79f;">${formatMoney(p.price)}</div>
+                            <span class="wa-badge ${p.stock > 0 ? 'sent' : 'failed'}">
+                                ${p.stock > 0 ? `In Stock (${p.stock} Available)` : 'Out of Stock'}
+                            </span>
+                        </div>
+
+                        <p style="font-size:14px; color:#d1d5db; line-height:1.8; margin-bottom:24px;">${esc(p.description)}</p>
+
+                        <div class="spec-grid">
+                            <div class="spec-box"><span>Category</span><strong>${esc(p.categoryName)}</strong></div>
+                            <div class="spec-box"><span>Precious Metal</span><strong>${esc(p.metal)}</strong></div>
+                            <div class="spec-box"><span>Carat / Weight</span><strong>${esc(p.carat)}</strong></div>
+                            <div class="spec-box"><span>Certificate / Hallmark</span><strong style="color:#dec79f;">${esc(p.hallmark)}</strong></div>
+                        </div>
+
+                        ${
+                            canBuy
+                                ? `
+                            <div style="margin-top:24px; padding-top:20px; border-top:1px solid rgba(255,255,255,0.1);">
+                                <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; margin-bottom:18px;">
+                                    <div>
+                                        <span class="field-label" style="margin-bottom:4px;">Select Quantity</span>
+                                        <div style="display:inline-flex; align-items:center; gap:10px; background:#0a0a0a; border:1px solid rgba(255,255,255,0.14); border-radius:12px; padding:4px 8px;">
+                                            <button type="button" class="filter-pill" style="padding:4px 12px;" onclick="adjustDetailQty(-1)">&minus;</button>
+                                            <strong style="min-width:24px; text-align:center; color:#fff6ed;">${qty}</strong>
+                                            <button type="button" class="filter-pill" style="padding:4px 12px;" onclick="adjustDetailQty(1)">+</button>
+                                        </div>
+                                    </div>
+                                    <div style="text-align:right;">
+                                        <span class="field-label" style="margin-bottom:4px;">Line Subtotal</span>
+                                        <strong style="font-size:22px; color:#dec79f;">${formatMoney(p.price * qty)}</strong>
+                                    </div>
+                                </div>
+
+                                <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+                                    <button type="button" class="btn-gold" style="padding:15px 18px;" ${p.stock <= 0 ? 'disabled' : ''} onclick="addToBag('${esc(p.id)}', ${qty}, 'cart')">
+                                        Add to Cart &rarr;
+                                    </button>
+                                    <button type="button" class="btn-outline" style="padding:15px 18px; border-color:var(--border-gold); color:var(--gold-bright);" ${p.stock <= 0 ? 'disabled' : ''} onclick="addToBag('${esc(p.id)}', ${qty}, 'checkout')">
+                                        Order Now &rarr;
+                                    </button>
+                                </div>
+                            </div>
+                        `
+                                : `
+                            <div class="panel-card" style="margin-top:20px; margin-bottom:0; padding:16px;">
+                                <div style="font-size:13px; color:#d1d5db;">
+                                    Signed in as <strong>${esc(AppState.user.role)}</strong>. Only Buyer accounts can add to cart and place orders.
+                                </div>
+                            </div>
+                        `
+                        }
+
+                        <div style="display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; font-size:11px; color:#9ca3af;">
+                            <span>&#10003; Insured Armored Delivery</span>
+                            <span>&#10003; Escrow Protected</span>
+                            <span>&#10003; Instant Seller WhatsApp Dispatch</span>
+                        </div>
+                    </div>
+                </div>
+
+                ${
+                    related.length
+                        ? `
+                    <div style="margin-top:44px;">
+                        <span class="mp-kicker">You May Also Admire</span>
+                        <h2 style="font-family:'Italiana',serif; font-size:32px; color:#fff6ed; margin-bottom:20px;">Related Creations</h2>
+                        <div class="products-grid">
+                            ${related
+                                .map(
+                                    (r) => `
+                                <article class="product-card">
+                                    <div>
+                                        <div class="product-media" style="cursor:pointer;" onclick="viewProduct('${esc(r.id)}')">
+                                            <img src="${esc(r.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(r.title)}">
+                                            <span class="product-badge-left">${esc(r.metal)}</span>
+                                        </div>
+                                        <div class="product-body">
+                                            <div style="font-size:10px; color:#c59f5d; text-transform:uppercase; letter-spacing:1.5px; margin-bottom:4px;">${esc(r.shopName)}</div>
+                                            <h3 class="product-title" style="cursor:pointer;" onclick="viewProduct('${esc(r.id)}')">${esc(r.title)}</h3>
+                                            <div class="product-price">${formatMoney(r.price)}</div>
+                                        </div>
+                                    </div>
+                                    <div class="product-actions">
+                                        <button type="button" class="btn-outline" onclick="viewProduct('${esc(r.id)}')">View Product</button>
+                                        ${
+                                            canBuy
+                                                ? `<button type="button" class="btn-gold" ${r.stock <= 0 ? 'disabled' : ''} onclick="addToBag('${esc(r.id)}', 1, 'cart')">Add to Cart</button>`
+                                                : ''
+                                        }
+                                    </div>
+                                </article>
+                            `
+                                )
+                                .join('')}
+                        </div>
+                    </div>
+                `
+                        : ''
+                }
+            </div>
+        `;
+    }
+
+    function renderShopsCategoriesView() {
+        const shopCats = AppState.shopCategories;
+        const shops = AppState.shops;
+
+        return `
+            <div class="mp-container">
+                <div class="mp-header">
+                    <div>
+                        <span class="mp-kicker">Verified Multi-Vendor Maisons</span>
+                        <h1 class="mp-title">Shops &amp; Ateliers</h1>
+                        <p class="mp-subtitle">Explore independent seller shops directly from MongoDB — register as a Seller to launch your own boutique.</p>
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        ${
+                            !AppState.user
+                                ? `<button type="button" class="btn-gold" onclick="AppRouter.go('auth', { authTab: 'register', registerRole: 'SELLER' })">+ Open Your Shop</button>`
+                                : ''
+                        }
+                        <button type="button" class="icon-pill-btn" onclick="AppRouter.go('showcase', { slide: 0 })">&larr; 3D Stage</button>
+                    </div>
+                </div>
+
+                <div class="filter-toolbar">
+                    <div class="pill-group">
+                        <button type="button" class="filter-pill ${AppState.selectedShopCategory === 'all' ? 'active' : ''}" onclick="applyShopCategoryFilter('all')">All Ateliers</button>
+                        ${shopCats
+                            .map(
+                                (cat) => `
+                            <button type="button" class="filter-pill ${AppState.selectedShopCategory === cat.slug ? 'active' : ''}" onclick="applyShopCategoryFilter('${esc(cat.slug)}')">${esc(cat.name)}</button>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                    <span style="font-size:12px; color:#9ca3af;">Showing ${shops.length} Shop${shops.length === 1 ? '' : 's'}</span>
+                </div>
+
+                ${
+                    shops.length === 0
+                        ? `
+                    <div class="panel-card" style="text-align:center; padding:56px 24px;">
+                        <p style="color:#9ca3af; margin-bottom:16px;">No shops listed in this category yet.</p>
+                        <button type="button" class="btn-gold" onclick="applyShopCategoryFilter('all')">Show All Shops</button>
+                    </div>
+                `
+                        : `
+                    <div class="shops-grid">
+                        ${shops
+                            .map(
+                                (s) => `
+                            <article class="shop-card">
+                                <div>
+                                    <div class="shop-banner">
+                                        <img src="${esc(s.banner)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(s.name)}">
+                                        <div class="shop-banner-scrim"></div>
+                                        <span class="shop-category-tag">${esc(s.categoryName || 'Atelier')}</span>
+                                        <span class="shop-rating-tag">${Number(s.rating || 5).toFixed(1)} &#9733; &bull; ${esc(s.origin)}</span>
+                                    </div>
+                                    <div class="shop-body">
+                                        <h2 class="shop-name">${esc(s.name)}</h2>
+                                        <p class="shop-desc">${esc(s.description)}</p>
+                                        <div class="shop-tags">
+                                            ${(s.specialties || []).map((tag) => `<span class="shop-tag">${esc(tag)}</span>`).join('')}
+                                            <span class="shop-tag" style="color:#dec79f; border-color:rgba(197,159,93,0.4);">${esc(s.status)} &bull; ${s.productCount || 0} Piece${s.productCount === 1 ? '' : 's'}</span>
+                                        </div>
+                                        <button type="button" class="btn-gold" style="width:100%;" onclick="AppRouter.go('categories', { category: 'All', shopSlug: '${esc(s.slug)}' })">
+                                            Explore ${esc(s.name)} Collection &rarr;
+                                        </button>
+                                    </div>
+                                </div>
+                            </article>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                `
+                }
+            </div>
+        `;
+    }
+
+    function renderAuthView() {
+        const isLogin = AppState.authTab === 'login';
+        const isSeller = AppState.registerRole === 'SELLER';
+
+        return `
+            <div class="mp-container">
+                <div class="auth-shell">
+                    <div class="auth-visual">
+                        <img src="https://images.unsplash.com/photo-1603561591411-07134e71a2a9?auto=format&fit=crop&w=900&q=85" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="Diamond Solitaire Jewelry">
+                        <div class="auth-visual-scrim"></div>
+                        <div class="auth-visual-content">
+                            <span class="mp-kicker">Production-Grade Access</span>
+                            <h2 class="mp-title" style="font-size:44px; margin-bottom:12px;">The Collector Vault</h2>
+                            <p style="font-size:13px; color:#d1d5db; line-height:1.7;">
+                                Secured with bcrypt password hashing, HttpOnly rotating JWT sessions, role-based access control, and real-time MongoDB persistence.
+                            </p>
+                        </div>
+                        <div class="auth-visual-content" style="display:flex; flex-direction:column; gap:10px;">
+                            <div class="auth-feature-pill">
+                                <strong>Buyer Account</strong>
+                                <span>Shop from all verified boutiques with insured escrow &amp; order tracking.</span>
+                            </div>
+                            <div class="auth-feature-pill">
+                                <strong>Seller Account + WhatsApp Alerts</strong>
+                                <span>Create your own shop, manage inventory, and get instant WhatsApp notifications for every order.</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="auth-form-pane">
+                        <div class="auth-tabs">
+                            <button type="button" class="auth-tab ${isLogin ? 'active' : ''}" onclick="AppState.authTab='login'; renderMarketplaceView();">Sign In</button>
+                            <button type="button" class="auth-tab ${!isLogin ? 'active' : ''}" onclick="AppState.authTab='register'; renderMarketplaceView();">Create Account</button>
+                        </div>
+
+                        ${
+                            isLogin
+                                ? `
+                            <form onsubmit="event.preventDefault(); submitLogin(this);">
+                                <div class="field-group">
+                                    <label class="field-label">Email Address</label>
+                                    <input type="email" name="email" required autocomplete="email" placeholder="you@example.com" class="luxury-input" style="width:100%;">
+                                </div>
+                                <div class="field-group">
+                                    <label class="field-label">Password</label>
+                                    <div class="input-with-btn">
+                                        <input id="login-password" type="password" name="password" required autocomplete="current-password" placeholder="Enter your password" class="luxury-input" style="width:100%;">
+                                        <button type="button" class="input-toggle-btn" onclick="togglePasswordVisibility('login-password', this)">Show</button>
+                                    </div>
+                                </div>
+                                <button type="submit" class="btn-gold" style="width:100%; padding:14px 18px; margin-top:8px;">
+                                    Sign In Securely &rarr;
+                                </button>
+                                <p style="font-size:12px; color:#9ca3af; text-align:center; margin-top:16px;">
+                                    New to Éternelle Gems?
+                                    <button type="button" style="background:none; border:none; color:#dec79f; text-decoration:underline;" onclick="AppState.authTab='register'; renderMarketplaceView();">Register as Buyer or Seller</button>
+                                </p>
+                            </form>
+                        `
+                                : `
+                            <form onsubmit="event.preventDefault(); submitRegister(this);">
+                                <div class="field-group">
+                                    <label class="field-label">Choose Your Account Type *</label>
+                                    <div class="role-selector-grid">
+                                        <button type="button" class="role-choice-card ${!isSeller ? 'selected' : ''}" onclick="selectRegisterRole('BUYER')">
+                                            <strong>Buyer / Shopper</strong>
+                                            <span>Browse &amp; shop from all ateliers</span>
+                                        </button>
+                                        <button type="button" class="role-choice-card ${isSeller ? 'selected' : ''}" onclick="selectRegisterRole('SELLER')">
+                                            <strong>Seller / Shop Owner</strong>
+                                            <span>Create shop + WhatsApp order alerts</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="grid-2">
+                                    <div class="field-group">
+                                        <label class="field-label">Full Name *</label>
+                                        <input type="text" name="name" required minlength="2" autocomplete="name" placeholder="Full Name" class="luxury-input" style="width:100%;">
+                                    </div>
+                                    <div class="field-group">
+                                        <label class="field-label">Email Address *</label>
+                                        <input type="email" name="email" required autocomplete="email" placeholder="you@domain.com" class="luxury-input" style="width:100%;">
+                                    </div>
+                                </div>
+
+                                ${
+                                    isSeller
+                                        ? `
+                                    <div class="field-group whatsapp-highlight-box">
+                                        <label class="field-label" style="color:#25d366;">WhatsApp Number (Required for Order Notifications) *</label>
+                                        <input type="tel" name="whatsappNumber" required placeholder="+923001234567" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.45);">
+                                        <div style="font-size:11px; color:#a7f3d0; margin-top:6px;">
+                                            Include country code (e.g. +92, +1, +44). Every time a buyer places an order on your shop, full order details will be sent to this WhatsApp number.
+                                        </div>
+                                    </div>
+                                `
+                                        : `
+                                    <div class="grid-2">
+                                        <div class="field-group">
+                                            <label class="field-label">Phone / WhatsApp (Optional)</label>
+                                            <input type="tel" name="phone" placeholder="+923001234567" class="luxury-input" style="width:100%;">
+                                        </div>
+                                        <div class="field-group">
+                                            <label class="field-label">Delivery Address (Optional)</label>
+                                            <input type="text" name="shippingAddress" placeholder="City, Street / Suite" class="luxury-input" style="width:100%;">
+                                        </div>
+                                    </div>
+                                `
+                                }
+
+                                <div class="grid-2">
+                                    <div class="field-group">
+                                        <label class="field-label">Password *</label>
+                                        <div class="input-with-btn">
+                                            <input id="reg-password" type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="Min 8 chars" class="luxury-input" style="width:100%;" oninput="updatePasswordStrengthUI(this.value)">
+                                            <button type="button" class="input-toggle-btn" onclick="togglePasswordVisibility('reg-password', this)">Show</button>
+                                        </div>
+                                    </div>
+                                    <div class="field-group">
+                                        <label class="field-label">Confirm Password *</label>
+                                        <input type="password" name="confirmPassword" required minlength="8" autocomplete="new-password" placeholder="Re-enter password" class="luxury-input" style="width:100%;">
+                                    </div>
+                                </div>
+
+                                <div class="pw-meter-wrap">
+                                    <div class="pw-meter-track"><div id="pw-strength-bar" class="pw-meter-fill"></div></div>
+                                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px; flex-wrap:wrap; gap:6px;">
+                                        <span id="pw-strength-label" style="font-size:11px; color:#9ca3af;">Enter a strong password</span>
+                                        <div class="pw-rules">
+                                            <span id="pw-rule-len">8+ chars</span>
+                                            <span id="pw-rule-upper">A-Z</span>
+                                            <span id="pw-rule-lower">a-z</span>
+                                            <span id="pw-rule-num">0-9</span>
+                                            <span id="pw-rule-sym">!@#$</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <button type="submit" class="btn-gold" style="width:100%; padding:14px 18px; margin-top:14px;">
+                                    ${isSeller ? 'Register as Seller & Setup Shop →' : 'Create Buyer Account & Start Shopping →'}
+                                </button>
+                            </form>
+                        `
+                        }
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderCartView() {
+        const user = AppState.user;
+        if (!user) {
+            return `
+                <div class="mp-container">
+                    ${renderCheckoutStepper(3)}
+                    <div class="panel-card" style="text-align:center; padding:64px 24px;">
+                        <span class="mp-kicker">Buyer Shopping Cart</span>
+                        <h2 class="mp-title" style="font-size:40px; margin-bottom:12px;">Sign In as a Buyer</h2>
+                        <p style="color:#9ca3af; max-width:480px; margin:0 auto 24px;">Create a Buyer account or sign in to save your shopping cart in MongoDB and place insured orders across all shops.</p>
+                        <div style="display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
+                            <button type="button" class="btn-gold" onclick="AppRouter.go('auth', { authTab: 'register', registerRole: 'BUYER' })">Create Buyer Account</button>
+                            <button type="button" class="btn-outline" style="flex:0 0 auto;" onclick="AppRouter.go('auth', { authTab: 'login' })">Sign In</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        const cart = AppState.cart;
+        const uniqueShops = [...new Set(cart.items.map((i) => i.shopName))];
+
+        return `
+            <div class="mp-container">
+                ${renderCheckoutStepper(3)}
+
+                <div class="mp-header">
+                    <div>
+                        <span class="mp-kicker">Step 3 &bull; Synced with MongoDB</span>
+                        <h1 class="mp-title">Shopping Cart</h1>
+                        <p class="mp-subtitle">Review your selected pieces and quantities before proceeding to delivery details.</p>
+                    </div>
+                    <button type="button" class="icon-pill-btn" onclick="AppRouter.go('categories')">&larr; Continue Shopping</button>
+                </div>
+
+                ${
+                    cart.items.length === 0
+                        ? `
+                    <div class="panel-card" style="text-align:center; padding:64px 24px;">
+                        <p style="color:#9ca3af; margin-bottom:18px;">Your shopping cart is currently empty.</p>
+                        <button type="button" class="btn-gold" onclick="AppRouter.go('categories')">Browse Products</button>
+                    </div>
+                `
+                        : `
+                    <div class="cart-checkout-grid">
+                        <div style="display:flex; flex-direction:column; gap:14px;">
+                            ${cart.items
+                                .map(
+                                    (item) => `
+                                <div class="panel-card cart-item-row" style="margin-bottom:0;">
+                                    <img src="${esc(item.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(item.title)}" style="width:92px; height:92px; border-radius:14px; object-fit:cover; cursor:pointer;" onclick="viewProduct('${esc(item.productId)}')">
+                                    <div style="flex:1; min-width:180px;">
+                                        <div style="font-size:10px; color:#c59f5d; text-transform:uppercase; letter-spacing:1.5px;">${esc(item.shopName)}</div>
+                                        <div style="font-family:'Italiana',serif; font-size:22px; color:#fff6ed; cursor:pointer;" onclick="viewProduct('${esc(item.productId)}')">${esc(item.title)}</div>
+                                        <div style="font-size:12px; color:#9ca3af; margin-top:2px;">${esc(item.metal)} &bull; ${esc(item.carat)}</div>
+                                        <div style="font-size:14px; color:#dec79f; font-weight:600; margin-top:6px;">${formatMoney(item.price)} &times; ${item.qty} = ${formatMoney(item.lineTotal)}</div>
+                                    </div>
+                                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                        <button type="button" class="filter-pill" onclick="updateBagQty('${esc(item.productId)}', ${item.qty - 1})">&minus;</button>
+                                        <span style="min-width:22px; text-align:center; font-weight:600;">${item.qty}</span>
+                                        <button type="button" class="filter-pill" onclick="updateBagQty('${esc(item.productId)}', ${item.qty + 1})">+</button>
+                                        <button type="button" class="filter-pill" style="color:#fca5a5; border-color:rgba(239,68,68,0.35);" title="Remove item" onclick="updateBagQty('${esc(item.productId)}', 0)">Remove</button>
+                                    </div>
+                                </div>
+                            `
+                                )
+                                .join('')}
+                        </div>
+
+                        <aside class="panel-card" style="position:sticky; top:20px; border-color:var(--border-gold);">
+                            <span class="mp-kicker">Cart Summary</span>
+                            <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:18px;">Order Summary</h3>
+
+                            <div class="summary-row">
+                                <span>Items (${cart.itemCount})</span>
+                                <strong>${formatMoney(cart.subtotal)}</strong>
+                            </div>
+                            <div class="summary-row">
+                                <span>Insured Armored Shipping</span>
+                                <strong style="color:#86efac;">Complimentary</strong>
+                            </div>
+                            <div class="summary-row">
+                                <span>Escrow Protection</span>
+                                <strong style="color:#dec79f;">Included</strong>
+                            </div>
+                            <div class="summary-row summary-total">
+                                <span>Total</span>
+                                <strong style="color:#dec79f; font-size:22px;">${formatMoney(cart.subtotal)}</strong>
+                            </div>
+
+                            <div style="padding:12px; border-radius:12px; background:rgba(37,211,102,0.08); border:1px solid rgba(37,211,102,0.28); font-size:12px; color:#a7f3d0; margin:16px 0 20px;">
+                                <strong style="color:#25d366;">Seller WhatsApp Notification:</strong>
+                                ${uniqueShops.length} shop${uniqueShops.length === 1 ? '' : 's'} (${uniqueShops.map(esc).join(', ')}) will be notified on WhatsApp once you complete delivery details.
+                            </div>
+
+                            <button type="button" class="btn-gold" style="width:100%; padding:15px; font-size:12px;" onclick="AppRouter.go('checkout')">
+                                Order Now &rarr;
+                            </button>
+                            <button type="button" class="btn-outline" style="width:100%; margin-top:10px; padding:12px;" onclick="AppRouter.go('categories')">
+                                Continue Browsing
+                            </button>
+                        </aside>
+                    </div>
+                `
+                }
+            </div>
+        `;
+    }
+
+    function renderCheckoutView() {
+        const user = AppState.user;
+        const cart = AppState.cart;
+        if (!user || !cart.items.length) return renderCartView();
+
+        const uniqueShops = [...new Set(cart.items.map((i) => i.shopName))];
+        const pay = AppState.selectedPaymentMethod || 'ESCROW_CARD';
+
+        return `
+            <div class="mp-container">
+                ${renderCheckoutStepper(4)}
+
+                <div class="mp-header">
+                    <div>
+                        <span class="mp-kicker">Step 4 &bull; Delivery Details &amp; Confirmation</span>
+                        <h1 class="mp-title">Delivery Details</h1>
+                        <p class="mp-subtitle">Enter your delivery details below to complete your order. Upon confirmation you will be redirected to the Home page.</p>
+                    </div>
+                    <button type="button" class="icon-pill-btn" onclick="AppRouter.go('cart')">&larr; Back to Cart</button>
+                </div>
+
+                <div class="cart-checkout-grid">
+                    <form class="panel-card" style="margin-bottom:0;" onsubmit="event.preventDefault(); placeEscrowOrder(this);">
+                        <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:18px;">Recipient &amp; Shipping Address</h3>
+
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Recipient Full Name *</label>
+                                <input type="text" name="buyerName" required value="${esc(user.name)}" placeholder="Full Name" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Phone / WhatsApp Number *</label>
+                                <input type="tel" name="buyerPhone" required value="${esc(user.phone || user.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <label class="field-label">Email Address *</label>
+                            <input type="email" name="buyerEmail" required value="${esc(user.email)}" placeholder="buyer@example.com" class="luxury-input" style="width:100%;">
+                        </div>
+
+                        <div class="field-group">
+                            <label class="field-label">Street Address / House / Suite *</label>
+                            <input type="text" name="streetAddress" required value="${esc(user.shippingAddress || '')}" placeholder="House 14-B, Street 5, Clifton Block 4" class="luxury-input" style="width:100%;">
+                        </div>
+
+                        <div class="grid-3">
+                            <div class="field-group">
+                                <label class="field-label">City *</label>
+                                <input type="text" name="city" required placeholder="Karachi" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Postal / ZIP Code *</label>
+                                <input type="text" name="postalCode" required placeholder="75600" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Country *</label>
+                                <input type="text" name="country" required value="Pakistan" placeholder="Pakistan" class="luxury-input" style="width:100%;">
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <label class="field-label">Delivery Instructions / Ring Size / Gift Note (Optional)</label>
+                            <textarea name="notes" rows="2" placeholder="Ring size, preferred delivery time, or special note for the jeweler..." class="luxury-input" style="width:100%;"></textarea>
+                        </div>
+
+                        <div class="field-group" style="margin-top:20px;">
+                            <label class="field-label">Payment Method *</label>
+                            <input type="hidden" id="checkout-payment-method" name="paymentMethod" value="${esc(pay)}">
+                            <div class="payment-grid">
+                                <button type="button" class="payment-choice-card ${pay === 'ESCROW_CARD' ? 'selected' : ''}" data-method="ESCROW_CARD" onclick="selectPaymentMethod('ESCROW_CARD')">
+                                    <strong>Insured Escrow Card</strong>
+                                    <span>Funds protected until delivery</span>
+                                </button>
+                                <button type="button" class="payment-choice-card ${pay === 'CASH_ON_DELIVERY' ? 'selected' : ''}" data-method="CASH_ON_DELIVERY" onclick="selectPaymentMethod('CASH_ON_DELIVERY')">
+                                    <strong>Cash on Delivery</strong>
+                                    <span>Pay armored courier on arrival</span>
+                                </button>
+                                <button type="button" class="payment-choice-card ${pay === 'BANK_WIRE' ? 'selected' : ''}" data-method="BANK_WIRE" onclick="selectPaymentMethod('BANK_WIRE')">
+                                    <strong>Bank Wire</strong>
+                                    <span>Direct verified escrow transfer</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <button type="submit" class="btn-gold" style="width:100%; padding:16px; font-size:12px; margin-top:12px;">
+                            Complete Order (${formatMoney(cart.subtotal)}) &rarr;
+                        </button>
+                    </form>
+
+                    <aside class="panel-card" style="position:sticky; top:20px; border-color:var(--border-gold);">
+                        <span class="mp-kicker">Order Review</span>
+                        <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Your Pieces (${cart.itemCount})</h3>
+
+                        <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:18px;">
+                            ${cart.items
+                                .map(
+                                    (item) => `
+                                <div style="display:flex; gap:12px; align-items:center; padding-bottom:12px; border-bottom:1px solid rgba(255,255,255,0.08);">
+                                    <img src="${esc(item.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(item.title)}" style="width:56px; height:56px; border-radius:10px; object-fit:cover;">
+                                    <div style="flex:1;">
+                                        <div style="font-size:10px; color:#c59f5d; text-transform:uppercase; letter-spacing:1px;">${esc(item.shopName)}</div>
+                                        <div style="font-size:13px; color:#fff6ed; font-weight:500;">${esc(item.title)}</div>
+                                        <div style="font-size:12px; color:#9ca3af;">Qty ${item.qty} &times; ${formatMoney(item.price)}</div>
+                                    </div>
+                                    <strong style="color:#dec79f; font-size:14px;">${formatMoney(item.lineTotal)}</strong>
+                                </div>
+                            `
+                                )
+                                .join('')}
+                        </div>
+
+                        <div class="summary-row">
+                            <span>Subtotal</span>
+                            <strong>${formatMoney(cart.subtotal)}</strong>
+                        </div>
+                        <div class="summary-row">
+                            <span>Insured Delivery</span>
+                            <strong style="color:#86efac;">Free</strong>
+                        </div>
+                        <div class="summary-row summary-total">
+                            <span>Grand Total</span>
+                            <strong style="color:#dec79f; font-size:22px;">${formatMoney(cart.subtotal)}</strong>
+                        </div>
+
+                        <div style="padding:12px; border-radius:12px; background:rgba(37,211,102,0.08); border:1px solid rgba(37,211,102,0.28); font-size:12px; color:#a7f3d0; margin-top:16px;">
+                            <strong style="color:#25d366;">WhatsApp Dispatch Ready:</strong>
+                            Full delivery details will be sent immediately to ${uniqueShops.map(esc).join(', ')} on WhatsApp.
+                        </div>
+                    </aside>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderDashboardView() {
+        const user = AppState.user;
+        if (!user) return renderAuthView();
+
+        let body = '';
+        if (user.role === 'SELLER') body = renderSellerPortal();
+        else if (user.role === 'ADMIN') body = renderAdminPortal();
+        else body = renderBuyerPortal();
+
+        return `
+            <div class="mp-container">
+                <div class="mp-header">
+                    <div>
+                        <span class="mp-kicker">${esc(user.role)} Portal</span>
+                        <h1 class="mp-title">${esc(user.name)}</h1>
+                        <p class="mp-subtitle">
+                            ${esc(user.email)}
+                            ${user.whatsappNumber ? ` &bull; <span style="color:#25d366;">WhatsApp: ${esc(user.whatsappNumber)}</span>` : ''}
+                        </p>
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <button type="button" class="icon-pill-btn" onclick="AppRouter.go('categories')">Catalog</button>
+                        <button type="button" class="icon-pill-btn" onclick="AppRouter.go('shops')">All Shops</button>
+                        <button type="button" class="icon-pill-btn" style="border-color:rgba(239,68,68,0.5); color:#fca5a5;" onclick="logoutUser(false)">Sign Out</button>
+                    </div>
+                </div>
+                ${body}
+            </div>
+        `;
+    }
+
+    /* ================= BUYER PORTAL ================= */
+    function renderBuyerPortal() {
+        const user = AppState.user;
+        const orders = AppState.buyerOrders;
+
+        return `
+            <div class="portal-tabs">
+                <button type="button" class="filter-pill ${AppState.buyerTab === 'orders' ? 'active' : ''}" onclick="AppState.buyerTab='orders'; renderMarketplaceView();">My Orders (${orders.length})</button>
+                <button type="button" class="filter-pill ${AppState.buyerTab === 'profile' ? 'active' : ''}" onclick="AppState.buyerTab='profile'; renderMarketplaceView();">Profile &amp; Security</button>
+            </div>
+
+            ${
+                AppState.buyerTab === 'orders'
+                    ? `
+                <div class="panel-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
+                        <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">Your Acquisitions</h3>
+                        <button type="button" class="btn-gold" onclick="AppRouter.go('categories')">Shop All Boutiques</button>
+                    </div>
+                    ${
+                        orders.length === 0
+                            ? `<p style="color:#9ca3af; padding:24px 0;">You have not placed any orders yet. Explore all verified shops to begin shopping.</p>`
+                            : `
+                        <div style="display:flex; flex-direction:column; gap:14px;">
+                            ${orders
+                                .map(
+                                    (o) => `
+                                <div class="order-card">
+                                    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+                                        <div>
+                                            <strong style="color:#fff6ed; font-size:16px;">${esc(o.orderNumber)}</strong>
+                                            <div style="font-size:12px; color:#9ca3af;">${formatDate(o.createdAt)} &bull; Escrow: <span style="color:#dec79f;">${esc(o.escrowStatus)}</span></div>
+                                        </div>
+                                        <div style="display:flex; align-items:center; gap:10px;">
+                                            <strong style="color:#dec79f; font-size:17px;">${formatMoney(o.total)}</strong>
+                                            <span class="filter-pill active">${esc(o.status)}</span>
+                                        </div>
+                                    </div>
+                                    <div style="font-size:12px; color:#9ca3af; margin-bottom:10px;">Delivery: ${esc(o.shippingAddress)}</div>
+                                    ${(o.shopOrders || [])
+                                        .map(
+                                            (so) => `
+                                        <div style="padding:12px; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.07); margin-top:8px;">
+                                            <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                                                <span style="color:#dec79f; font-size:12px; font-weight:600;">${esc(so.shopName)} &bull; ${esc(so.subOrderNumber)}</span>
+                                                <span style="font-size:11px; color:#d1d5db;">Status: <strong>${esc(so.status)}</strong></span>
+                                            </div>
+                                            ${(so.items || [])
+                                                .map(
+                                                    (it) =>
+                                                        `<div style="font-size:13px; color:#e5e7eb;">${esc(it.title)} &times; ${it.qty} — ${formatMoney(it.price * it.qty)}</div>`
+                                                )
+                                                .join('')}
+                                        </div>
+                                    `
+                                        )
+                                        .join('')}
+                                </div>
+                            `
+                                )
+                                .join('')}
+                        </div>
+                    `
+                    }
+                </div>
+            `
+                    : renderAccountSecurityForms(user)
+            }
+        `;
+    }
+
+    /* ================= SELLER PORTAL (SHOP CREATION + MANAGEMENT + WHATSAPP) ================= */
+    function renderSellerPortal() {
+        const user = AppState.user;
+        const shop = AppState.sellerShop;
+
+        // If Seller has NOT created a shop yet -> Dedicated Shop Creation Form!
+        if (!shop) {
+            const shopCats = AppState.shopCategories;
+            return `
+                <div class="panel-card" style="border-color:var(--border-gold); max-width:860px; margin:0 auto;">
+                    <span class="mp-kicker">Step 2 of Seller Onboarding</span>
+                    <h2 style="font-family:'Italiana',serif; font-size:38px; color:#fff6ed; margin-bottom:10px;">Create Your Shop / Atelier</h2>
+                    <p style="font-size:14px; color:#9ca3af; margin-bottom:24px; line-height:1.65;">
+                        Complete your shop details below to launch your storefront in the Éternelle marketplace. Every order placed on your shop will send an instant notification to your WhatsApp number.
+                    </p>
+
+                    <form onsubmit="event.preventDefault(); submitCreateShop(this);">
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Shop / Atelier Name *</label>
+                                <input type="text" name="name" required minlength="2" placeholder="e.g. Royal Sapphire Atelier" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Shop Category (from DB) *</label>
+                                <select name="categoryId" required class="luxury-select" style="width:100%;">
+                                    ${shopCats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Origin City / Country *</label>
+                                <input type="text" name="origin" required placeholder="e.g. Karachi, Pakistan" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label" style="color:#25d366;">WhatsApp Order Notification Number *</label>
+                                <input type="tel" name="whatsappNumber" required value="${esc(user.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.45);">
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <label class="field-label">Shop Story &amp; Description *</label>
+                            <textarea name="description" rows="3" required minlength="10" placeholder="Describe your gemstones, metals, certifications, and craftsmanship..." class="luxury-input" style="width:100%;"></textarea>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Specialties (comma-separated)</label>
+                                <input type="text" name="specialties" placeholder="Swat Emeralds, 18K Gold, Silver 925" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Studio Address</label>
+                                <input type="text" name="address" placeholder="Shop #12, Luxury Plaza, Clifton" class="luxury-input" style="width:100%;">
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Shop Contact Email</label>
+                                <input type="email" name="contactEmail" value="${esc(user.email)}" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Banner Image URL (Optional)</label>
+                                <input type="url" name="banner" placeholder="https://images.unsplash.com/..." class="luxury-input" style="width:100%;">
+                            </div>
+                        </div>
+
+                        <button type="submit" class="btn-gold" style="width:100%; padding:15px; margin-top:8px;">
+                            Launch My Shop in MongoDB &rarr;
+                        </button>
+                    </form>
+                </div>
+            `;
+        }
+
+        const stats = AppState.sellerStats || {
+            productCount: AppState.sellerProducts.length,
+            totalOrders: AppState.sellerOrders.length,
+            pendingOrders: 0,
+            grossRevenue: 0,
+            netPayout: 0,
+            waAlertsCount: AppState.notifications.length
+        };
+        const gw = AppState.whatsappGateway || {};
+
+        let tabHtml = '';
+        if (AppState.sellerTab === 'inventory') {
+            tabHtml = `
+                <div class="panel-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px;">
+                        <div>
+                            <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">Shop Inventory (${AppState.sellerProducts.length})</h3>
+                            <p style="font-size:12px; color:#9ca3af;">All pieces listed here are stored in MongoDB and immediately visible to buyers.</p>
+                        </div>
+                        <button type="button" class="btn-gold" onclick="openProductFormModal()">+ Add New Product</button>
+                    </div>
+                    ${
+                        AppState.sellerProducts.length === 0
+                            ? `<div style="text-align:center; padding:36px 16px; color:#9ca3af;">
+                                <p style="margin-bottom:14px;">Your shop has no products yet. Publish your first piece so buyers can start ordering!</p>
+                                <button type="button" class="btn-gold" onclick="openProductFormModal()">+ Publish First Piece</button>
+                               </div>`
+                            : `
+                        <div class="products-grid">
+                            ${AppState.sellerProducts
+                                .map(
+                                    (p) => `
+                                <div class="product-card">
+                                    <div>
+                                        <div class="product-media">
+                                            <img src="${esc(p.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(p.title)}">
+                                            <span class="product-badge-left">${esc(p.metal)}</span>
+                                            <span class="product-badge-right">Stock: ${p.stock}</span>
+                                        </div>
+                                        <div class="product-body">
+                                            <span style="font-size:10px; color:#c59f5d; text-transform:uppercase; letter-spacing:1.5px;">${esc(p.categoryName)} &bull; ${esc(p.carat)}</span>
+                                            <h4 class="product-title">${esc(p.title)}</h4>
+                                            <div class="product-meta">
+                                                <span class="product-price">${formatMoney(p.price)}</span>
+                                                <span class="product-cert">${esc(p.hallmark)}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="product-actions">
+                                        <button type="button" class="btn-outline" onclick="openProductFormModal('${esc(p.id)}')">Edit</button>
+                                        <button type="button" class="btn-outline" style="border-color:rgba(239,68,68,0.4); color:#fca5a5;" onclick="deleteSellerProduct('${esc(p.id)}', '${esc(p.title)}')">Remove</button>
+                                    </div>
+                                </div>
+                            `
+                                )
+                                .join('')}
+                        </div>
+                    `
+                    }
+                </div>
+            `;
+        } else if (AppState.sellerTab === 'orders') {
+            tabHtml = `
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Incoming Shop Orders (${AppState.sellerOrders.length})</h3>
+                    ${
+                        AppState.sellerOrders.length === 0
+                            ? `<p style="color:#9ca3af; padding:24px 0;">No orders placed on your shop yet. When a buyer orders your products, it will appear here and trigger a WhatsApp notification to <strong style="color:#25d366;">${esc(shop.whatsappNumber)}</strong>.</p>`
+                            : `
+                        <div style="display:flex; flex-direction:column; gap:14px;">
+                            ${AppState.sellerOrders
+                                .map((o) => {
+                                    const wa = o.whatsappNotification || {};
+                                    const waCls = wa.status === 'SENT' ? 'sent' : wa.status === 'FAILED' ? 'failed' : 'ready';
+                                    return `
+                                    <div class="order-card">
+                                        <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:12px;">
+                                            <div>
+                                                <strong style="color:#fff6ed; font-size:16px;">${esc(o.subOrderNumber)}</strong>
+                                                <span style="font-size:12px; color:#9ca3af;"> (${esc(o.orderNumber)})</span>
+                                                <div style="font-size:12px; color:#9ca3af; margin-top:2px;">${formatDate(o.createdAt)}</div>
+                                            </div>
+                                            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                                                <span class="wa-badge ${waCls}">WhatsApp: ${esc(wa.status || 'LOGGED')}</span>
+                                                <select class="luxury-select" style="padding:6px 10px; font-size:12px;" onchange="updateSellerOrderStatus('${esc(o.id)}', this.value)">
+                                                    ${['Processing', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled']
+                                                        .map((st) => `<option value="${st}" ${o.status === st ? 'selected' : ''}>${st}</option>`)
+                                                        .join('')}
+                                                </select>
+                                            </div>
+                                        </div>
+
+                                        <div class="grid-2" style="margin-bottom:12px; font-size:13px; color:#d1d5db;">
+                                            <div>
+                                                <div style="font-size:10px; color:#9ca3af; text-transform:uppercase; letter-spacing:1.2px;">Buyer Details</div>
+                                                <div><strong>${esc(o.buyerName)}</strong></div>
+                                                <div>${esc(o.buyerPhone)} &bull; ${esc(o.buyerEmail)}</div>
+                                                <div style="color:#9ca3af;">${esc(o.shippingAddress)}</div>
+                                                ${o.notes ? `<div style="color:#dec79f; margin-top:4px;">Note: ${esc(o.notes)}</div>` : ''}
+                                            </div>
+                                            <div>
+                                                <div style="font-size:10px; color:#9ca3af; text-transform:uppercase; letter-spacing:1.2px;">Order Items &amp; Payout</div>
+                                                ${(o.items || [])
+                                                    .map((it) => `<div>${esc(it.title)} &times; ${it.qty} — ${formatMoney(it.price * it.qty)}</div>`)
+                                                    .join('')}
+                                                <div style="margin-top:6px; color:#dec79f; font-weight:600;">
+                                                    Gross: ${formatMoney(o.grossAmount)} &bull; Net Payout: ${formatMoney(o.netPayout)}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                                            ${
+                                                wa.waLink
+                                                    ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; padding:7px 14px; font-size:11px;">Open WhatsApp Alert</a>`
+                                                    : ''
+                                            }
+                                            <button type="button" class="filter-pill" onclick="resendOrderWhatsApp('${esc(o.id)}')">Resend WhatsApp Alert</button>
+                                        </div>
+                                    </div>
+                                `;
+                                })
+                                .join('')}
+                        </div>
+                    `
+                    }
+                </div>
+            `;
+        } else if (AppState.sellerTab === 'whatsapp') {
+            tabHtml = `
+                <div class="panel-card" style="border-color:rgba(37,211,102,0.35);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px; margin-bottom:18px;">
+                        <div>
+                            <span class="mp-kicker" style="color:#25d366;">WhatsApp Order Notification Engine</span>
+                            <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">Connected to ${esc(shop.whatsappNumber)}</h3>
+                            <p style="font-size:13px; color:#9ca3af; margin-top:4px;">
+                                Active Mode: <strong style="color:#dec79f;">${esc(gw.activeProvider || 'WHATSAPP_LINK')}</strong> — ${esc(gw.description || '')}
+                            </p>
+                        </div>
+                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                            <button type="button" class="btn-whatsapp" onclick="sendTestWhatsApp()">Send Test WhatsApp Alert</button>
+                            ${
+                                AppState.unreadNotifications > 0
+                                    ? `<button type="button" class="filter-pill" onclick="markAllNotificationsRead()">Mark All Read</button>`
+                                    : ''
+                            }
+                        </div>
+                    </div>
+
+                    ${
+                        AppState.notifications.length === 0
+                            ? `<p style="color:#9ca3af;">No WhatsApp notifications logged yet. Click "Send Test WhatsApp Alert" above or place a test order from a Buyer account.</p>`
+                            : `
+                        <div style="display:flex; flex-direction:column; gap:12px;">
+                            ${AppState.notifications
+                                .map(
+                                    (n) => `
+                                <div class="order-card" style="${!n.read ? 'border-color:rgba(37,211,102,0.45);' : ''}">
+                                    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:8px;">
+                                        <div>
+                                            <strong style="color:#fff6ed;">${esc(n.title)}</strong>
+                                            <div style="font-size:11px; color:#9ca3af;">To: <span style="color:#25d366;">${esc(n.recipientNumber)}</span> &bull; ${formatDate(n.createdAt)}</div>
+                                        </div>
+                                        <span class="wa-badge ${n.deliveryStatus === 'SENT' ? 'sent' : n.deliveryStatus === 'FAILED' ? 'failed' : 'ready'}">${esc(n.deliveryStatus)} (${esc(n.provider)})</span>
+                                    </div>
+                                    <pre class="wa-preview-box" style="max-height:140px;">${esc(n.message)}</pre>
+                                    ${
+                                        n.waLink
+                                            ? `<div style="margin-top:10px;"><a href="${esc(n.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; padding:7px 14px; font-size:11px;">Open in WhatsApp &rarr;</a></div>`
+                                            : ''
+                                    }
+                                </div>
+                            `
+                                )
+                                .join('')}
+                        </div>
+                    `
+                    }
+                </div>
+            `;
+        } else {
+            const shopCats = AppState.shopCategories;
+            tabHtml = `
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:18px;">Shop Settings &amp; WhatsApp Configuration</h3>
+                    <form onsubmit="event.preventDefault(); submitUpdateShop(this);">
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Shop Name *</label>
+                                <input type="text" name="name" required value="${esc(shop.name)}" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Shop Category *</label>
+                                <select name="categoryId" required class="luxury-select" style="width:100%;">
+                                    ${shopCats
+                                        .map((c) => `<option value="${esc(c.id)}" ${shop.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`)
+                                        .join('')}
+                                </select>
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Origin City *</label>
+                                <input type="text" name="origin" required value="${esc(shop.origin)}" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label" style="color:#25d366;">WhatsApp Notification Number *</label>
+                                <input type="tel" name="whatsappNumber" required value="${esc(shop.whatsappNumber)}" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.45);">
+                            </div>
+                        </div>
+                        <div class="field-group">
+                            <label class="field-label">Description *</label>
+                            <textarea name="description" rows="3" required class="luxury-input" style="width:100%;">${esc(shop.description)}</textarea>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Specialties (comma-separated)</label>
+                                <input type="text" name="specialties" value="${esc((shop.specialties || []).join(', '))}" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Studio Address</label>
+                                <input type="text" name="address" value="${esc(shop.address || '')}" class="luxury-input" style="width:100%;">
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field-group">
+                                <label class="field-label">Contact Email</label>
+                                <input type="email" name="contactEmail" value="${esc(shop.contactEmail || '')}" class="luxury-input" style="width:100%;">
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label">Banner Image URL</label>
+                                <input type="url" name="banner" value="${esc(shop.banner || '')}" class="luxury-input" style="width:100%;">
+                            </div>
+                        </div>
+                        <button type="submit" class="btn-gold" style="padding:12px 24px;">Save Shop Settings</button>
+                    </form>
+                </div>
+                ${renderAccountSecurityForms(user)}
+            `;
+        }
+
+        return `
+            <div class="kpi-grid">
+                <div class="kpi-card">
+                    <div class="field-label">Your Shop</div>
+                    <strong style="font-size:20px; color:#fff6ed;">${esc(shop.name)}</strong>
+                    <div style="font-size:11px; color:#dec79f; margin-top:4px;">${esc(shop.status)} &bull; ${esc(shop.origin)}</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="field-label">Gross Sales / Net Payout</div>
+                    <strong style="font-size:20px; color:#dec79f;">${formatMoney(stats.grossRevenue)}</strong>
+                    <div style="font-size:11px; color:#9ca3af; margin-top:4px;">Net: ${formatMoney(stats.netPayout)}</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="field-label">Shop Orders</div>
+                    <strong style="font-size:20px; color:#fff6ed;">${stats.totalOrders}</strong>
+                    <div style="font-size:11px; color:#dec79f; margin-top:4px;">${stats.pendingOrders} Processing</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="field-label">WhatsApp Order Alerts</div>
+                    <strong style="font-size:17px; color:#25d366;">${esc(shop.whatsappNumber)}</strong>
+                    <div style="font-size:11px; color:#9ca3af; margin-top:4px;">${stats.waAlertsCount} Alert${stats.waAlertsCount === 1 ? '' : 's'} Logged</div>
+                </div>
+            </div>
+
+            <div class="portal-tabs">
+                <button type="button" class="filter-pill ${AppState.sellerTab === 'inventory' ? 'active' : ''}" onclick="AppState.sellerTab='inventory'; renderMarketplaceView();">Inventory (${AppState.sellerProducts.length})</button>
+                <button type="button" class="filter-pill ${AppState.sellerTab === 'orders' ? 'active' : ''}" onclick="AppState.sellerTab='orders'; renderMarketplaceView();">Shop Orders (${AppState.sellerOrders.length})</button>
+                <button type="button" class="filter-pill ${AppState.sellerTab === 'whatsapp' ? 'active' : ''}" onclick="AppState.sellerTab='whatsapp'; renderMarketplaceView();">WhatsApp Alerts (${AppState.notifications.length})</button>
+                <button type="button" class="filter-pill ${AppState.sellerTab === 'settings' ? 'active' : ''}" onclick="AppState.sellerTab='settings'; renderMarketplaceView();">Shop Settings &amp; Security</button>
+                <button type="button" class="filter-pill" onclick="AppRouter.go('categories', { category: 'All', shopSlug: '${esc(shop.slug)}' })">View Live Storefront &rarr;</button>
+            </div>
+
+            ${tabHtml}
+        `;
+    }
+
+    function renderAccountSecurityForms(user) {
+        return `
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:20px;">
+                <form class="panel-card" style="margin-bottom:0;" onsubmit="event.preventDefault(); submitProfileUpdate(this);">
+                    <h3 style="font-family:'Italiana',serif; font-size:24px; color:#fff6ed; margin-bottom:14px;">Account Profile</h3>
+                    <div class="field-group">
+                        <label class="field-label">Full Name</label>
+                        <input type="text" name="name" required value="${esc(user.name)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">${user.role === 'SELLER' ? 'WhatsApp Number' : 'Phone Number'}</label>
+                        <input type="tel" name="${user.role === 'SELLER' ? 'whatsappNumber' : 'phone'}" value="${esc(user.role === 'SELLER' ? user.whatsappNumber : user.phone)}" class="luxury-input" style="width:100%;">
+                    </div>
+                    ${
+                        user.role === 'BUYER'
+                            ? `<div class="field-group">
+                                <label class="field-label">Default Delivery Address</label>
+                                <input type="text" name="shippingAddress" value="${esc(user.shippingAddress || '')}" class="luxury-input" style="width:100%;">
+                               </div>`
+                            : ''
+                    }
+                    <button type="submit" class="btn-gold">Update Profile</button>
+                </form>
+
+                <form class="panel-card" style="margin-bottom:0;" onsubmit="event.preventDefault(); submitPasswordChange(this);">
+                    <h3 style="font-family:'Italiana',serif; font-size:24px; color:#fff6ed; margin-bottom:14px;">Password &amp; Sessions</h3>
+                    <div class="field-group">
+                        <label class="field-label">Current Password</label>
+                        <input type="password" name="currentPassword" required class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">New Strong Password</label>
+                        <input type="password" name="newPassword" required minlength="8" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label">Confirm New Password</label>
+                        <input type="password" name="confirmPassword" required minlength="8" class="luxury-input" style="width:100%;">
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <button type="submit" class="btn-gold">Change Password</button>
+                        <button type="button" class="btn-outline" style="flex:0 0 auto; border-color:rgba(239,68,68,0.45); color:#fca5a5;" onclick="logoutUser(true)">Sign Out All Devices</button>
+                    </div>
+                </form>
+            </div>
+        `;
+    }
+
+    /* ================= ADMIN GOVERNANCE PORTAL ================= */
+    function renderAdminPortal() {
+        const ov = AppState.adminOverview;
+        if (!ov) return `<div class="panel-card">Loading governance data...</div>`;
+        const k = ov.kpis;
+
+        let tabContent = '';
+        if (AppState.adminTab === 'shops') {
+            tabContent = `
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">All Registered Shops (${ov.shops.length})</h3>
+                    <div style="display:flex; flex-direction:column; gap:12px;">
+                        ${ov.shops
+                            .map(
+                                (s) => `
+                            <div class="order-card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+                                <div>
+                                    <strong style="color:#fff6ed;">${esc(s.name)}</strong>
+                                    <div style="font-size:12px; color:#9ca3af;">
+                                        ${esc(s.categoryName)} &bull; ${esc(s.origin)} &bull; Owner: ${esc(s.ownerName)} &bull;
+                                        WhatsApp: <span style="color:#25d366;">${esc(s.whatsappNumber)}</span> &bull;
+                                        Status: <strong style="color:#dec79f;">${esc(s.status)}</strong>
+                                    </div>
+                                </div>
+                                <div style="display:flex; gap:8px;">
+                                    <button type="button" class="filter-pill" onclick="adminSetShopStatus('${esc(s.id)}', 'VERIFIED')">Verify</button>
+                                    <button type="button" class="filter-pill" onclick="adminSetShopStatus('${esc(s.id)}', 'PENDING_REVIEW')">Pending</button>
+                                    <button type="button" class="filter-pill" style="color:#fca5a5;" onclick="adminSetShopStatus('${esc(s.id)}', 'SUSPENDED')">Suspend</button>
+                                </div>
+                            </div>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                </div>
+            `;
+        } else if (AppState.adminTab === 'categories') {
+            tabContent = `
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Create Category in MongoDB</h3>
+                    <form onsubmit="event.preventDefault(); adminCreateCategory(this);" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
+                        <div><label class="field-label">Name *</label><input type="text" name="name" required placeholder="Watches" class="luxury-input" style="width:100%;"></div>
+                        <div><label class="field-label">Type *</label><select name="type" class="luxury-select" style="width:100%;"><option value="PRODUCT">Product Category</option><option value="SHOP">Shop Category</option></select></div>
+                        <div><label class="field-label">Display Label</label><input type="text" name="label" placeholder="Haute Horlogerie" class="luxury-input" style="width:100%;"></div>
+                        <div><label class="field-label">Subtitle</label><input type="text" name="subtitle" placeholder="Swiss mechanical pieces" class="luxury-input" style="width:100%;"></div>
+                        <div><label class="field-label">Image URL</label><input type="url" name="image" placeholder="https://..." class="luxury-input" style="width:100%;"></div>
+                        <button type="submit" class="btn-gold" style="height:40px;">+ Add Category</button>
+                    </form>
+
+                    <div style="display:flex; flex-direction:column; gap:10px;">
+                        ${AppState.adminCategories
+                            .map(
+                                (c) => `
+                            <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                                <div>
+                                    <strong style="color:#fff6ed;">${esc(c.name)}</strong>
+                                    <span class="filter-pill" style="margin-left:8px; padding:3px 9px;">${esc(c.type)}</span>
+                                    <div style="font-size:12px; color:#9ca3af; margin-top:4px;">${esc(c.label)} &bull; ${c.itemCount || 0} linked &bull; ${c.isActive ? 'Active' : 'Archived'}</div>
+                                </div>
+                                <button type="button" class="filter-pill" onclick="adminToggleCategory('${esc(c.id)}', ${!c.isActive})">${c.isActive ? 'Archive' : 'Restore'}</button>
+                            </div>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                </div>
+            `;
+        } else if (AppState.adminTab === 'users') {
+            tabContent = `
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">All Users in MongoDB (${AppState.adminUsers.length})</h3>
+                    <div style="display:flex; flex-direction:column; gap:10px;">
+                        ${AppState.adminUsers
+                            .map(
+                                (u) => `
+                            <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                                <div>
+                                    <strong style="color:#fff6ed;">${esc(u.name)}</strong>
+                                    <span class="filter-pill active" style="margin-left:8px; padding:3px 9px;">${esc(u.role)}</span>
+                                    <div style="font-size:12px; color:#9ca3af; margin-top:4px;">
+                                        ${esc(u.email)} ${u.whatsappNumber ? `&bull; <span style="color:#25d366;">WA: ${esc(u.whatsappNumber)}</span>` : ''} &bull; Status: ${esc(u.status)}
+                                    </div>
+                                </div>
+                                ${
+                                    u.id !== AppState.user.id
+                                        ? `<button type="button" class="filter-pill" onclick="adminSetUserStatus('${esc(u.id)}', '${u.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE'}')">${u.status === 'ACTIVE' ? 'Suspend' : 'Activate'}</button>`
+                                        : '<span style="font-size:11px; color:#9ca3af;">Current Session</span>'
+                                }
+                            </div>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                </div>
+            `;
+        } else if (AppState.adminTab === 'orders') {
+            tabContent = `
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Platform Orders (${AppState.adminOrders.length})</h3>
+                    <div style="display:flex; flex-direction:column; gap:10px;">
+                        ${AppState.adminOrders
+                            .map(
+                                (o) => `
+                            <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                                <div>
+                                    <strong style="color:#fff6ed;">${esc(o.subOrderNumber)}</strong> (${esc(o.shopName)})
+                                    <div style="font-size:12px; color:#9ca3af;">Buyer: ${esc(o.buyerName)} &bull; ${formatDate(o.createdAt)} &bull; WhatsApp: ${esc(o.whatsappNotification?.status || 'N/A')}</div>
+                                </div>
+                                <div>
+                                    <strong style="color:#dec79f; margin-right:10px;">${formatMoney(o.grossAmount)}</strong>
+                                    <span class="filter-pill active">${esc(o.status)}</span>
+                                </div>
+                            </div>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                </div>
+            `;
+        } else {
+            tabContent = `
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Commission &amp; Platform Settings</h3>
+                    <form onsubmit="event.preventDefault(); adminSaveSettings(this);" class="grid-2" style="max-width:520px;">
+                        <div class="field-group">
+                            <label class="field-label">Commission Rate (%)</label>
+                            <input type="number" step="0.1" min="0" max="50" name="commissionRate" value="${ov.settings.commissionRate}" class="luxury-input" style="width:100%;">
+                        </div>
+                        <div class="field-group">
+                            <label class="field-label">Listing Fee ($)</label>
+                            <input type="number" step="1" min="0" name="listingFee" value="${ov.settings.listingFee}" class="luxury-input" style="width:100%;">
+                        </div>
+                        <div><button type="submit" class="btn-gold">Save Settings</button></div>
+                    </form>
+                </div>
+                <div class="panel-card">
+                    <h3 style="font-family:'Italiana',serif; font-size:24px; color:#fff6ed; margin-bottom:12px;">Recent Audit Logs</h3>
+                    <div style="display:flex; flex-direction:column; gap:8px; font-size:12px;">
+                        ${(ov.recentLogs || [])
+                            .map(
+                                (l) => `
+                            <div style="padding:10px 12px; border-radius:10px; background:#0a0a0a; border:1px solid rgba(255,255,255,0.07);">
+                                <strong style="color:#dec79f;">${esc(l.action)}</strong> — ${esc(l.actorName)} (${esc(l.actorRole)}) &bull; ${esc(l.targetLabel)}
+                                <div style="color:#9ca3af; margin-top:2px;">${esc(l.details)} &bull; ${formatDate(l.createdAt)}</div>
+                            </div>
+                        `
+                            )
+                            .join('')}
+                    </div>
+                </div>
+            `;
+        }
+
+        return `
+            <div class="kpi-grid">
+                <div class="kpi-card"><div class="field-label">Platform GMV</div><strong style="font-size:22px; color:#dec79f;">${formatMoney(k.gmv)}</strong></div>
+                <div class="kpi-card"><div class="field-label">Users (Buyers / Sellers)</div><strong style="font-size:22px; color:#fff6ed;">${k.usersCount} (${k.buyersCount}B / ${k.sellersCount}S)</strong></div>
+                <div class="kpi-card"><div class="field-label">Shops (Verified / Total)</div><strong style="font-size:22px; color:#fff6ed;">${k.verifiedShops} / ${k.totalShops}</strong></div>
+                <div class="kpi-card"><div class="field-label">Products / Categories</div><strong style="font-size:22px; color:#dec79f;">${k.productsCount} / ${k.categoriesCount}</strong></div>
+            </div>
+
+            <div class="portal-tabs">
+                <button type="button" class="filter-pill ${AppState.adminTab === 'shops' ? 'active' : ''}" onclick="AppState.adminTab='shops'; renderMarketplaceView();">Shops (${ov.shops.length})</button>
+                <button type="button" class="filter-pill ${AppState.adminTab === 'categories' ? 'active' : ''}" onclick="AppState.adminTab='categories'; renderMarketplaceView();">Categories (${AppState.adminCategories.length})</button>
+                <button type="button" class="filter-pill ${AppState.adminTab === 'users' ? 'active' : ''}" onclick="AppState.adminTab='users'; renderMarketplaceView();">Users (${AppState.adminUsers.length})</button>
+                <button type="button" class="filter-pill ${AppState.adminTab === 'orders' ? 'active' : ''}" onclick="AppState.adminTab='orders'; renderMarketplaceView();">Orders (${AppState.adminOrders.length})</button>
+                <button type="button" class="filter-pill ${AppState.adminTab === 'settings' ? 'active' : ''}" onclick="AppState.adminTab='settings'; renderMarketplaceView();">Settings &amp; Audit</button>
+            </div>
+
+            ${tabContent}
+        `;
+    }
+
+    /* ================= BOOTSTRAP ================= */
+    document.addEventListener('click', (event) => {
+        if (event.target === document.getElementById('modal-root')) closeModal();
+    });
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') closeModal();
+    });
+
+    window.addEventListener('DOMContentLoaded', async () => {
+        if (window.initStageEngine) window.initStageEngine();
+        await restoreSession();
+        await Promise.all([loadCategoriesAndMetals(), loadBuyerCart()]).catch(() => {});
+        syncHeaderState();
+    });
+})();
