@@ -1,11 +1,12 @@
 require('dotenv').config();
 
-function requireEnv(name) {
+const missingEnvVars = [];
+
+function readRequiredEnv(name) {
     const val = process.env[name];
     if (!val || !val.trim()) {
-        throw new Error(
-            `Missing required environment variable: ${name}. Add it in your hosting dashboard Environment Variables (or local .env).`
-        );
+        missingEnvVars.push(name);
+        return '';
     }
     return val.trim();
 }
@@ -45,13 +46,14 @@ const config = {
     port: parseInt(process.env.PORT || '8080', 10),
     clientOrigin: allowedOrigins[0] || 'http://localhost:8080',
     allowedOrigins,
+    missingEnvVars,
     mongodb: {
-        uri: requireEnv('MONGODB_URI'),
+        uri: readRequiredEnv('MONGODB_URI'),
         dbName: process.env.MONGODB_DB_NAME || 'eternelle_gems'
     },
     jwt: {
-        accessSecret: requireEnv('JWT_ACCESS_SECRET'),
-        refreshSecret: requireEnv('JWT_REFRESH_SECRET'),
+        accessSecret: readRequiredEnv('JWT_ACCESS_SECRET'),
+        refreshSecret: readRequiredEnv('JWT_REFRESH_SECRET'),
         accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
         refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
         refreshExpiresMs: 7 * 24 * 60 * 60 * 1000

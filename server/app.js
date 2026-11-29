@@ -96,6 +96,11 @@ app.use(noSqlSanitizer);
 // Ensure MongoDB connection & essential data (critical for serverless platforms like Vercel)
 let dbInitPromise = null;
 async function ensureDatabaseReady() {
+    if (config.missingEnvVars.length > 0) {
+        throw new Error(
+            `Missing required environment variables in hosting settings: ${config.missingEnvVars.join(', ')}`
+        );
+    }
     if (mongoose.connection.readyState === 1 && dbInitPromise) {
         return dbInitPromise;
     }
@@ -134,12 +139,11 @@ app.use('/api', async (_req, _res, next) => {
         return next();
     } catch (err) {
         console.error('[MongoDB] Middleware connection failed:', err.message);
-        return next(
-            new HttpError(
-                503,
-                'Database temporarily unavailable. Verify MONGODB_URI and MongoDB Atlas Network Access (allow 0.0.0.0/0).'
-            )
-        );
+        const msg =
+            config.missingEnvVars.length > 0
+                ? err.message
+                : 'Database temporarily unavailable. Verify MONGODB_URI and MongoDB Atlas Network Access (allow 0.0.0.0/0).';
+        return next(new HttpError(503, msg));
     }
 });
 
