@@ -19,7 +19,10 @@
         sellerShop: null,
         sellerStats: null,
         unreadNotifications: 0,
-        whatsappGateway: null,
+        emailGateway: null,
+        pendingVerification: null,
+        verifiedLoginEmail: '',
+        verifiedBannerMessage: '',
 
         // Dynamic DB data (ZERO hardcoded records)
         productCategories: [],
@@ -193,7 +196,7 @@
         AppState.user = data.user || null;
         AppState.sellerShop = data.shop || null;
         AppState.unreadNotifications = data.unreadNotifications || 0;
-        if (data.whatsappGateway) AppState.whatsappGateway = data.whatsappGateway;
+        if (data.emailGateway) AppState.emailGateway = data.emailGateway;
         syncHeaderState();
     }
 
@@ -272,7 +275,7 @@
             const shopRes = await ApiClient.shops.me();
             AppState.sellerShop = shopRes.shop || null;
             AppState.sellerStats = shopRes.stats || null;
-            AppState.whatsappGateway = shopRes.whatsappGateway || AppState.whatsappGateway;
+            AppState.emailGateway = shopRes.emailGateway || AppState.emailGateway;
 
             if (AppState.sellerShop) {
                 const [prodRes, ordRes, notifRes] = await Promise.all([
@@ -511,13 +514,16 @@
         const btn = form.querySelector('button[type="submit"]');
         const prevText = btn.textContent;
         btn.disabled = true;
-        btn.textContent = 'Authenticating...';
+        btn.textContent = 'Signing In...';
 
         try {
             const data = await ApiClient.auth.login({
                 email: form.email.value.trim(),
                 password: form.password.value
             });
+            AppState.verifiedBannerMessage = '';
+            AppState.verifiedLoginEmail = '';
+            AppState.pendingVerification = null;
             applySessionData(data);
             await loadBuyerCart();
             showToast(data.message || 'Signed in successfully.');
@@ -547,7 +553,7 @@
         const btn = form.querySelector('button[type="submit"]');
         const prevText = btn.textContent;
         btn.disabled = true;
-        btn.textContent = 'Creating Account...';
+        btn.textContent = 'Sending Verification Code...';
 
         try {
             const payload = {
@@ -556,29 +562,103 @@
                 password,
                 confirmPassword,
                 role: AppState.registerRole,
-                whatsappNumber: form.whatsappNumber ? form.whatsappNumber.value.trim() : '',
                 phone: form.phone ? form.phone.value.trim() : '',
                 shippingAddress: form.shippingAddress ? form.shippingAddress.value.trim() : ''
             };
 
             const data = await ApiClient.auth.register(payload);
+            if (data.verificationRequired) {
+                AppState.pendingVerification = {
+                    email: data.email || payload.email.toLowerCase(),
+                    role: data.role || AppState.registerRole,
+                    expiresInMinutes: data.expiresInMinutes || 10,
+                    previewUrl: data.previewUrl || ''
+                };
+                AppState.authTab = 'register';
+                showToast(data.message || 'Verification code sent to your email.');
+                renderMarketplaceView();
+                return;
+            }
+
+            // Fallback in case direct session ever returned
             applySessionData(data);
             await loadBuyerCart();
             showToast(data.message || 'Account created!');
-
-            if (data.user.role === 'SELLER') {
-                AppState.pendingCartAction = null;
-                AppRouter.go('dashboard');
-            } else {
-                const redirected = await runPendingCartActionIfAny();
-                if (!redirected) AppRouter.go('categories');
-            }
+            AppRouter.go(data.user?.role === 'SELLER' ? 'dashboard' : 'categories');
         } catch (err) {
             showToast(err.message || 'Registration failed.', 'error');
         } finally {
             btn.disabled = false;
             btn.textContent = prevText;
         }
+    };
+
+    window.submitVerifyEmail = async function submitVerifyEmail(form) {
+        const pending = AppState.pendingVerification;
+        if (!pending || !pending.email) {
+            showToast('Please complete the sign-up form first.', 'error');
+            return;
+        }
+        const code = String(form.code.value || '').replace(/\s+/g, '');
+        if (!/^\d{6}$/.test(code)) {
+            showToast('Please enter the 6-digit verification code from your email.', 'error');
+            return;
+        }
+
+        const btn = form.querySelector('button[type="submit"]');
+        const prevText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Verifying Code...';
+
+        try {
+            const data = await ApiClient.auth.verifyEmail({
+                email: pending.email,
+                code
+            });
+            const verifiedEmail = data.email || pending.email;
+            AppState.pendingVerification = null;
+            AppState.verifiedLoginEmail = verifiedEmail;
+            AppState.verifiedBannerMessage =
+                data.message || 'Email verified and your account has been created! Please sign in below.';
+            AppState.authTab = 'login';
+            showToast(AppState.verifiedBannerMessage);
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message || 'Verification failed.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = prevText;
+        }
+    };
+
+    window.resendVerificationCode = async function resendVerificationCode(btn) {
+        const pending = AppState.pendingVerification;
+        if (!pending || !pending.email) return;
+        const prevText = btn ? btn.textContent : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Sending...';
+        }
+        try {
+            const data = await ApiClient.auth.resendVerification({ email: pending.email });
+            if (data.previewUrl) {
+                AppState.pendingVerification.previewUrl = data.previewUrl;
+            }
+            showToast(data.message || 'A new verification code has been sent to your email.');
+            renderMarketplaceView();
+        } catch (err) {
+            showToast(err.message || 'Unable to resend code right now.', 'error');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = prevText;
+            }
+        }
+    };
+
+    window.cancelPendingVerification = function cancelPendingVerification() {
+        AppState.pendingVerification = null;
+        renderMarketplaceView();
     };
 
     window.logoutUser = async function logoutUser(allDevices = false) {
@@ -641,7 +721,7 @@
         const btn = form.querySelector('button[type="submit"]');
         const prevText = btn.textContent;
         btn.disabled = true;
-        btn.textContent = 'Completing Order & Notifying Seller...';
+        btn.textContent = 'Completing Order & Sending Confirmations...';
 
         try {
             const street = (form.streetAddress?.value || '').trim();
@@ -669,7 +749,7 @@
 
             // Redirect user back to the Home Page immediately on order completion
             await AppRouter.go('showcase', { slide: 0 });
-            showToast(`Order ${data.order.orderNumber} completed! Welcome back home.`);
+            showToast(`Order ${data.order.orderNumber} completed! Confirmation emails sent.`);
             openOrderConfirmationModal(data.order, data.shopOrders || []);
         } catch (err) {
             showToast(err.message || 'Order checkout failed.', 'error');
@@ -679,14 +759,14 @@
         }
     };
 
-    window.resendBuyerOrderWhatsApp = async function resendBuyerOrderWhatsApp(orderId) {
+    window.resendBuyerOrderEmail = async function resendBuyerOrderEmail(orderId) {
         try {
-            const res = await ApiClient.orders.resendBuyerWhatsApp(orderId);
-            showToast(res.message || 'WhatsApp confirmation triggered.');
+            const res = await ApiClient.orders.resendBuyerEmail(orderId);
+            showToast(res.message || 'Order confirmation email re-sent.');
             await loadDashboardData();
             renderMarketplaceView();
-            if (res.whatsappNotification) {
-                openWhatsAppPreviewModal(res.whatsappNotification, 'Your Buyer Order Confirmation');
+            if (res.emailNotification) {
+                openEmailPreviewModal(res.emailNotification, 'Your Buyer Order Confirmation Email');
             }
         } catch (err) {
             showToast(err.message, 'error');
@@ -694,62 +774,62 @@
     };
 
     function openOrderConfirmationModal(order, shopOrders) {
-        const buyerWa = order.buyerWhatsappNotification || {};
-        const buyerSent = buyerWa.status === 'SENT';
+        const buyerEmail = order.buyerEmailNotification || {};
+        const buyerSent = buyerEmail.status === 'SENT';
 
         openModal(`
             <div style="padding-top:6px;">
-                <span class="mp-kicker">Order Complete &bull; Buyer &amp; Seller WhatsApp Alerts Dispatched</span>
+                <span class="mp-kicker">Order Complete &bull; Confirmation Emails Sent</span>
                 <h3 style="font-family:'Italiana',serif; font-size:32px; color:#fff6ed; margin-bottom:8px;">Thank You! Order ${esc(order.orderNumber)} Placed</h3>
                 <p style="font-size:13px; color:#d1d5db; margin-bottom:18px; line-height:1.6;">
                     Total Paid: <strong style="color:#dec79f;">${formatMoney(order.total)}</strong> &bull;
                     Delivering to: <span style="color:#fff6ed;">${esc(order.shippingAddress)}</span>
                 </p>
 
-                <!-- 1. Separate Buyer WhatsApp Confirmation -->
-                <div style="padding:16px; border-radius:16px; background:rgba(16, 32, 24, 0.72); border:1px solid rgba(37, 211, 102, 0.45); margin-bottom:14px;">
+                <!-- 1. Separate Buyer Confirmation Email -->
+                <div style="padding:16px; border-radius:16px; background:rgba(197, 159, 93, 0.08); border:1px solid rgba(197, 159, 93, 0.4); margin-bottom:14px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-                        <strong style="color:#fff6ed;">Your Buyer Order Confirmation</strong>
-                        <span class="wa-badge ${buyerSent ? 'sent' : buyerWa.status === 'FAILED' ? 'failed' : 'ready'}">
-                            ${buyerSent ? `Confirmation Sent (${esc(buyerWa.provider)}) ✓` : buyerWa.status === 'FAILED' ? 'Confirmation Needs Action' : 'WhatsApp Confirmation Ready'}
+                        <strong style="color:#fff6ed;">Your Buyer Order Confirmation Email</strong>
+                        <span class="status-badge ${buyerSent ? 'sent' : buyerEmail.status === 'FAILED' ? 'failed' : 'ready'}">
+                            ${buyerSent ? 'Email Sent ✓' : buyerEmail.status === 'FAILED' ? 'Delivery Issue' : 'Email Queued'}
                         </span>
                     </div>
-                    <div style="font-size:12px; color:#d1fae5; margin-bottom:10px;">
-                        Your WhatsApp: <strong style="color:#25d366;">${esc(buyerWa.recipientNumber || order.buyerPhone)}</strong>
+                    <div style="font-size:12px; color:#e5dfd5; margin-bottom:8px;">
+                        Sent to your email: <strong style="color:#dec79f;">${esc(buyerEmail.recipientEmail || order.buyerEmail)}</strong>
                     </div>
-                    ${buyerWa.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:11px; margin-bottom:10px;">${esc(buyerWa.error)}</div>` : ''}
+                    ${buyerEmail.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:11px; margin-bottom:10px;">${esc(buyerEmail.error)}</div>` : ''}
                     ${
-                        buyerWa.waLink
-                            ? `<a href="${esc(buyerWa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="display:inline-flex; text-decoration:none;">
-                                Open My WhatsApp Confirmation &rarr;
+                        buyerEmail.previewUrl
+                            ? `<a href="${esc(buyerEmail.previewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-email" style="display:inline-flex; text-decoration:none; padding:7px 14px; font-size:11px;">
+                                View Confirmation Email Preview &rarr;
                                </a>`
                             : ''
                     }
                 </div>
 
-                <!-- 2. Separate Seller Shop Order Notification(s) -->
+                <!-- 2. Separate Seller Order Notification Email(s) -->
                 <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:20px;">
                     ${shopOrders
                         .map((so) => {
-                            const wa = so.whatsappNotification || {};
-                            const isSent = wa.status === 'SENT';
+                            const se = so.sellerEmailNotification || {};
+                            const isSent = se.status === 'SENT';
                             return `
-                                <div style="padding:16px; border-radius:16px; background:#0a0a0a; border:1px solid rgba(197, 159, 93, 0.35);">
+                                <div style="padding:16px; border-radius:16px; background:#0a0a0a; border:1px solid rgba(197, 159, 93, 0.28);">
                                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-                                        <strong style="color:#fff6ed;">Shop Alert: ${esc(so.shopName)} (${esc(so.subOrderNumber)})</strong>
-                                        <span class="wa-badge ${isSent ? 'sent' : wa.status === 'FAILED' ? 'failed' : 'ready'}">
-                                            ${isSent ? `Seller Notified (${esc(wa.provider)}) ✓` : wa.status === 'FAILED' ? 'Seller Alert Needs Action' : 'Seller Alert Ready'}
+                                        <strong style="color:#fff6ed;">Boutique Alert: ${esc(so.shopName)} (${esc(so.subOrderNumber)})</strong>
+                                        <span class="status-badge ${isSent ? 'sent' : se.status === 'FAILED' ? 'failed' : 'ready'}">
+                                            ${isSent ? 'Seller Emailed ✓' : se.status === 'FAILED' ? 'Delivery Issue' : 'Alert Queued'}
                                         </span>
                                     </div>
-                                    <div style="font-size:12px; color:#9ca3af; margin-bottom:10px;">
-                                        Seller WhatsApp: <strong style="color:#25d366;">${esc(wa.recipientNumber || 'Configured')}</strong> &bull;
+                                    <div style="font-size:12px; color:#9ca3af; margin-bottom:8px;">
+                                        Shop Email: <strong style="color:#dec79f;">${esc(se.recipientEmail || 'Configured')}</strong> &bull;
                                         Subtotal: <strong style="color:#dec79f;">${formatMoney(so.grossAmount)}</strong>
                                     </div>
-                                    ${wa.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:11px; margin-bottom:10px;">${esc(wa.error)}</div>` : ''}
+                                    ${se.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:11px; margin-bottom:10px;">${esc(se.error)}</div>` : ''}
                                     ${
-                                        wa.waLink
-                                            ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="display:inline-flex; text-decoration:none; padding:8px 14px; font-size:11px; flex:0 0 auto;">
-                                                Open Seller WhatsApp Alert &rarr;
+                                        se.previewUrl
+                                            ? `<a href="${esc(se.previewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="display:inline-flex; text-decoration:none; padding:7px 14px; font-size:11px; flex:0 0 auto;">
+                                                View Seller Email Preview &rarr;
                                                </a>`
                                             : ''
                                     }
@@ -779,11 +859,11 @@
                 name: form.name.value.trim(),
                 categoryId: form.categoryId.value,
                 origin: form.origin.value.trim(),
-                whatsappNumber: form.whatsappNumber.value.trim(),
+                contactEmail: form.contactEmail.value.trim(),
+                phone: form.phone ? form.phone.value.trim() : '',
                 description: form.description.value.trim(),
                 specialties: form.specialties.value.trim(),
                 address: form.address.value.trim(),
-                contactEmail: form.contactEmail.value.trim(),
                 banner: form.banner.value.trim()
             });
             AppState.sellerShop = data.shop;
@@ -810,15 +890,14 @@
                 name: form.name.value.trim(),
                 categoryId: form.categoryId.value,
                 origin: form.origin.value.trim(),
-                whatsappNumber: form.whatsappNumber.value.trim(),
+                contactEmail: form.contactEmail.value.trim(),
+                phone: form.phone ? form.phone.value.trim() : '',
                 description: form.description.value.trim(),
                 specialties: form.specialties.value.trim(),
                 address: form.address.value.trim(),
-                contactEmail: form.contactEmail.value.trim(),
                 banner: form.banner.value.trim()
             });
             AppState.sellerShop = data.shop;
-            if (AppState.user) AppState.user.whatsappNumber = data.shop.whatsappNumber;
             showToast(data.message || 'Shop settings saved.');
             await loadDashboardData();
             renderMarketplaceView();
@@ -957,50 +1036,51 @@
         }
     };
 
-    window.resendOrderWhatsApp = async function resendOrderWhatsApp(subOrderId) {
+    window.resendSellerOrderEmail = async function resendSellerOrderEmail(subOrderId) {
         try {
-            const res = await ApiClient.orders.resendWhatsApp(subOrderId);
-            showToast(res.message || 'WhatsApp notification triggered.');
+            const res = await ApiClient.orders.resendSellerEmail(subOrderId);
+            showToast(res.message || 'Order email notification re-sent.');
             await loadDashboardData();
             renderMarketplaceView();
-            if (res.whatsappNotification) {
-                openWhatsAppPreviewModal(res.whatsappNotification, 'Order WhatsApp Notification');
+            if (res.emailNotification) {
+                openEmailPreviewModal(res.emailNotification, 'Shop Order Alert Email');
             }
         } catch (err) {
             showToast(err.message, 'error');
         }
     };
 
-    window.sendTestWhatsApp = async function sendTestWhatsApp() {
+    window.sendTestEmail = async function sendTestEmail() {
         try {
-            const res = await ApiClient.notifications.testWhatsApp();
-            showToast(res.message || 'Test alert dispatched.');
+            const res = await ApiClient.notifications.testEmail();
+            showToast(res.message || 'Test email sent.');
             await loadDashboardData();
             renderMarketplaceView();
             if (res.dispatch) {
-                openWhatsAppPreviewModal(res.dispatch, 'WhatsApp Connection Test');
+                openEmailPreviewModal(res.dispatch, 'Email Delivery Check');
             }
         } catch (err) {
             showToast(err.message, 'error');
         }
     };
 
-    window.openWhatsAppPreviewModal = function openWhatsAppPreviewModal(wa, heading = 'WhatsApp Order Notification') {
+    window.openEmailPreviewModal = function openEmailPreviewModal(em, heading = 'Order Confirmation Email') {
+        const status = em.status || em.deliveryStatus || 'SENT';
         openModal(`
             <div style="padding-top:6px;">
-                <span class="mp-kicker">WhatsApp Notification Payload</span>
+                <span class="mp-kicker">Email Delivery Details</span>
                 <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:10px;">${esc(heading)}</h3>
                 <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:14px; font-size:12px; color:#d1d5db;">
-                    <span>To: <strong style="color:#25d366;">${esc(wa.recipientNumber || '')}</strong></span>
-                    <span>&bull; Provider: <strong>${esc(wa.provider || 'WHATSAPP_LINK')}</strong></span>
-                    <span class="wa-badge ${wa.status === 'SENT' ? 'sent' : wa.status === 'FAILED' ? 'failed' : 'ready'}">${esc(wa.status || wa.deliveryStatus || 'READY_LINK')}</span>
+                    <span>To: <strong style="color:#dec79f;">${esc(em.recipientEmail || '')}</strong></span>
+                    ${em.subject ? `<span>&bull; Subject: <strong>${esc(em.subject)}</strong></span>` : ''}
+                    <span class="status-badge ${status === 'SENT' ? 'sent' : status === 'FAILED' ? 'failed' : 'ready'}">${esc(status)}</span>
                 </div>
-                ${wa.error ? `<div style="padding:10px 12px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.5); color:#fecaca; font-size:12px; margin-bottom:12px;">${esc(wa.error)}</div>` : ''}
-                <pre class="wa-preview-box">${esc(wa.messageText || wa.message || '')}</pre>
+                ${em.error ? `<div style="padding:10px 12px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.5); color:#fecaca; font-size:12px; margin-bottom:12px;">${esc(em.error)}</div>` : ''}
+                ${em.message ? `<pre class="email-preview-box">${esc(em.message)}</pre>` : ''}
                 <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px;">
                     ${
-                        wa.waLink
-                            ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; flex:1; justify-content:center;">Open &amp; Send in WhatsApp &rarr;</a>`
+                        em.previewUrl
+                            ? `<a href="${esc(em.previewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-email" style="text-decoration:none; flex:1; justify-content:center;">Open Email Preview &rarr;</a>`
                             : ''
                     }
                     <button type="button" class="btn-outline" onclick="closeModal()">Close</button>
@@ -1027,7 +1107,6 @@
             const data = await ApiClient.auth.updateProfile({
                 name: form.name.value.trim(),
                 phone: form.phone ? form.phone.value.trim() : undefined,
-                whatsappNumber: form.whatsappNumber ? form.whatsappNumber.value.trim() : undefined,
                 shippingAddress: form.shippingAddress ? form.shippingAddress.value.trim() : undefined
             });
             applySessionData(data);
@@ -1110,12 +1189,12 @@
                 </div>
                 <div class="grid-2">
                     <div class="field-group">
-                        <label class="field-label" style="color:#25d366;">WhatsApp Number *</label>
-                        <input type="tel" name="whatsappNumber" required value="${esc(shop.whatsappNumber || '')}" class="luxury-input" style="width:100%;">
+                        <label class="field-label" style="color:#dec79f;">Order Alert Email *</label>
+                        <input type="email" name="contactEmail" required value="${esc(shop.contactEmail || '')}" class="luxury-input" style="width:100%;">
                     </div>
                     <div class="field-group">
-                        <label class="field-label">Contact Email</label>
-                        <input type="email" name="contactEmail" value="${esc(shop.contactEmail || '')}" class="luxury-input" style="width:100%;">
+                        <label class="field-label">Contact Phone (Optional)</label>
+                        <input type="tel" name="phone" value="${esc(shop.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                     </div>
                 </div>
                 <div class="field-group">
@@ -1148,8 +1227,8 @@
                 categoryId: form.categoryId.value,
                 origin: form.origin.value.trim(),
                 status: form.status.value,
-                whatsappNumber: form.whatsappNumber.value.trim(),
                 contactEmail: form.contactEmail.value.trim(),
+                phone: form.phone.value.trim(),
                 description: form.description.value.trim(),
                 specialties: form.specialties.value.trim(),
                 address: form.address.value.trim(),
@@ -1464,8 +1543,8 @@
                         <input type="email" name="email" required placeholder="admin2@eternelle.com" class="luxury-input" style="width:100%;">
                     </div>
                     <div class="field-group">
-                        <label class="field-label">WhatsApp Number (Required for Seller)</label>
-                        <input type="tel" name="whatsappNumber" placeholder="+923001234567" class="luxury-input" style="width:100%;">
+                        <label class="field-label">Phone Number (Optional)</label>
+                        <input type="tel" name="phone" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                     </div>
                 </div>
                 <div class="field-group">
@@ -1483,7 +1562,7 @@
                 name: form.name.value.trim(),
                 email: form.email.value.trim(),
                 role: form.role.value,
-                whatsappNumber: form.whatsappNumber.value.trim(),
+                phone: form.phone.value.trim(),
                 password: form.password.value
             });
             closeModal();
@@ -1534,15 +1613,9 @@
                         ${isSelf ? `<input type="hidden" name="status" value="${esc(u.status)}">` : ''}
                     </div>
                 </div>
-                <div class="grid-2">
-                    <div class="field-group">
-                        <label class="field-label">WhatsApp Number</label>
-                        <input type="tel" name="whatsappNumber" value="${esc(u.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
-                    </div>
-                    <div class="field-group">
-                        <label class="field-label">Phone</label>
-                        <input type="tel" name="phone" value="${esc(u.phone || '')}" class="luxury-input" style="width:100%;">
-                    </div>
+                <div class="field-group">
+                    <label class="field-label">Phone</label>
+                    <input type="tel" name="phone" value="${esc(u.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                 </div>
                 <div class="field-group">
                     <label class="field-label">Ban Reason (Used if status is BANNED)</label>
@@ -1560,7 +1633,6 @@
                 email: form.email.value.trim(),
                 role: form.role.value,
                 status: form.status.value,
-                whatsappNumber: form.whatsappNumber.value.trim(),
                 phone: form.phone.value.trim(),
                 banReason: form.banReason.value.trim()
             });
@@ -1964,7 +2036,7 @@
 
                         <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap; margin-bottom:20px;">
                             <div style="font-size:30px; font-weight:600; color:#dec79f;">${formatMoney(p.price)}</div>
-                            <span class="wa-badge ${p.stock > 0 ? 'sent' : 'failed'}">
+                            <span class="status-badge ${p.stock > 0 ? 'sent' : 'failed'}">
                                 ${p.stock > 0 ? `In Stock (${p.stock} Available)` : 'Out of Stock'}
                             </span>
                         </div>
@@ -2019,7 +2091,7 @@
                         <div style="display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; font-size:11px; color:#9ca3af;">
                             <span>&#10003; Insured Armored Delivery</span>
                             <span>&#10003; Escrow Protected</span>
-                            <span>&#10003; Instant Seller WhatsApp Dispatch</span>
+                            <span>&#10003; Instant Email Order Confirmations</span>
                         </div>
                     </div>
                 </div>
@@ -2150,6 +2222,7 @@
     function renderAuthView() {
         const isLogin = AppState.authTab === 'login';
         const isSeller = AppState.registerRole === 'SELLER';
+        const pending = AppState.pendingVerification;
 
         return `
             <div class="mp-container">
@@ -2161,17 +2234,17 @@
                             <span class="mp-kicker">Private Member Access</span>
                             <h2 class="mp-title" style="font-size:44px; margin-bottom:12px;">The Collector Vault</h2>
                             <p style="font-size:13px; color:#d1d5db; line-height:1.7;">
-                                Manage your private jewelry acquisitions, track insured deliveries, or run your independent boutique with instant WhatsApp order notifications.
+                                Manage your private jewelry acquisitions, track insured deliveries, or run your independent boutique with verified email security and instant order confirmations.
                             </p>
                         </div>
                         <div class="auth-visual-content" style="display:flex; flex-direction:column; gap:10px;">
                             <div class="auth-feature-pill">
                                 <strong>Buyer Account</strong>
-                                <span>Shop from all verified boutiques with insured escrow &amp; order tracking.</span>
+                                <span>Shop from all verified boutiques with personal email order confirmations &amp; delivery tracking.</span>
                             </div>
                             <div class="auth-feature-pill">
-                                <strong>Seller Account + WhatsApp Alerts</strong>
-                                <span>Create your own shop, manage inventory, and get instant WhatsApp notifications for every order.</span>
+                                <strong>Seller Account + Order Emails</strong>
+                                <span>Create your own shop, manage inventory, and receive detailed email alerts for every order.</span>
                             </div>
                         </div>
                     </div>
@@ -2185,10 +2258,17 @@
                         ${
                             isLogin
                                 ? `
+                            ${
+                                AppState.verifiedBannerMessage
+                                    ? `<div style="padding:12px 14px; border-radius:12px; background:rgba(34,197,94,0.12); border:1px solid rgba(34,197,94,0.45); color:#86efac; font-size:12px; line-height:1.5; margin-bottom:16px;">
+                                        <strong>✓ Account Created!</strong> ${esc(AppState.verifiedBannerMessage)}
+                                       </div>`
+                                    : ''
+                            }
                             <form onsubmit="event.preventDefault(); submitLogin(this);">
                                 <div class="field-group">
                                     <label class="field-label">Email Address</label>
-                                    <input type="email" name="email" required autocomplete="email" placeholder="you@example.com" class="luxury-input" style="width:100%;">
+                                    <input type="email" name="email" required autocomplete="email" value="${esc(AppState.verifiedLoginEmail || '')}" placeholder="you@example.com" class="luxury-input" style="width:100%;">
                                 </div>
                                 <div class="field-group">
                                     <label class="field-label">Password</label>
@@ -2206,7 +2286,47 @@
                                 </p>
                             </form>
                         `
-                                : `
+                                : pending
+                                    ? `
+                            <form onsubmit="event.preventDefault(); submitVerifyEmail(this);">
+                                <div class="email-highlight-box" style="margin-bottom:18px;">
+                                    <span class="mp-kicker" style="margin-bottom:4px;">Step 2 of 2 &bull; Email Verification</span>
+                                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:6px;">Verify Your Email</h3>
+                                    <p style="font-size:13px; color:#d1d5db; line-height:1.6;">
+                                        We sent a 6-digit verification code to <strong style="color:#dec79f;">${esc(pending.email)}</strong> for your
+                                        <strong>${pending.role === 'SELLER' ? 'Seller' : 'Buyer'}</strong> account.
+                                        Your account will be created once verified, then you can sign in.
+                                    </p>
+                                    ${
+                                        pending.previewUrl
+                                            ? `<div style="margin-top:10px;">
+                                                <a href="${esc(pending.previewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-email" style="text-decoration:none; padding:7px 14px; font-size:11px;">
+                                                    Open Verification Email Preview &rarr;
+                                                </a>
+                                               </div>`
+                                            : ''
+                                    }
+                                </div>
+
+                                <div class="field-group">
+                                    <label class="field-label">Enter 6-Digit Verification Code *</label>
+                                    <input type="text" name="code" required maxlength="6" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="000000" class="otp-code-input">
+                                    <div style="font-size:11px; color:#9ca3af; margin-top:6px;">
+                                        Check your inbox (and spam folder). Code expires in ${pending.expiresInMinutes || 10} minutes.
+                                    </div>
+                                </div>
+
+                                <button type="submit" class="btn-gold" style="width:100%; padding:14px 18px; margin-top:8px;">
+                                    Verify Code &amp; Create Account &rarr;
+                                </button>
+
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:16px;">
+                                    <button type="button" class="filter-pill" onclick="resendVerificationCode(this)">Resend Verification Code</button>
+                                    <button type="button" style="background:none; border:none; color:#9ca3af; font-size:12px; text-decoration:underline;" onclick="cancelPendingVerification()">&larr; Edit Registration Details</button>
+                                </div>
+                            </form>
+                        `
+                                    : `
                             <form onsubmit="event.preventDefault(); submitRegister(this);">
                                 <div class="field-group">
                                     <label class="field-label">Choose Your Account Type *</label>
@@ -2217,7 +2337,7 @@
                                         </button>
                                         <button type="button" class="role-choice-card ${isSeller ? 'selected' : ''}" onclick="selectRegisterRole('SELLER')">
                                             <strong>Seller / Shop Owner</strong>
-                                            <span>Create shop + WhatsApp order alerts</span>
+                                            <span>Create shop + email order alerts</span>
                                         </button>
                                     </div>
                                 </div>
@@ -2236,18 +2356,15 @@
                                 ${
                                     isSeller
                                         ? `
-                                    <div class="field-group whatsapp-highlight-box">
-                                        <label class="field-label" style="color:#25d366;">WhatsApp Number (Required for Order Notifications) *</label>
-                                        <input type="tel" name="whatsappNumber" required placeholder="+923001234567" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.45);">
-                                        <div style="font-size:11px; color:#a7f3d0; margin-top:6px;">
-                                            Include country code (e.g. +92, +1, +44). Every time a buyer places an order on your shop, full order details will be sent to this WhatsApp number.
-                                        </div>
+                                    <div class="field-group">
+                                        <label class="field-label">Contact Phone (Optional)</label>
+                                        <input type="tel" name="phone" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                                     </div>
                                 `
                                         : `
                                     <div class="grid-2">
                                         <div class="field-group">
-                                            <label class="field-label">Phone / WhatsApp (Optional)</label>
+                                            <label class="field-label">Phone Number (Optional)</label>
                                             <input type="tel" name="phone" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                                         </div>
                                         <div class="field-group">
@@ -2286,8 +2403,13 @@
                                     </div>
                                 </div>
 
+                                <div class="email-highlight-box" style="margin-top:12px; font-size:12px; color:#d1d5db;">
+                                    <strong style="color:#dec79f;">Email Verification Required:</strong>
+                                    We will email a 6-digit code to verify your address before creating your ${isSeller ? 'Seller' : 'Buyer'} account.
+                                </div>
+
                                 <button type="submit" class="btn-gold" style="width:100%; padding:14px 18px; margin-top:14px;">
-                                    ${isSeller ? 'Register as Seller & Setup Shop →' : 'Create Buyer Account & Start Shopping →'}
+                                    Send Verification Code &rarr;
                                 </button>
                             </form>
                         `
@@ -2388,9 +2510,9 @@
                                 <strong style="color:#dec79f; font-size:22px;">${formatMoney(cart.subtotal)}</strong>
                             </div>
 
-                            <div style="padding:12px; border-radius:12px; background:rgba(37,211,102,0.08); border:1px solid rgba(37,211,102,0.28); font-size:12px; color:#a7f3d0; margin:16px 0 20px;">
-                                <strong style="color:#25d366;">Seller WhatsApp Notification:</strong>
-                                ${uniqueShops.length} shop${uniqueShops.length === 1 ? '' : 's'} (${uniqueShops.map(esc).join(', ')}) will be notified on WhatsApp once you complete delivery details.
+                            <div style="padding:12px; border-radius:12px; background:rgba(197,159,93,0.08); border:1px solid rgba(197,159,93,0.3); font-size:12px; color:#e5dfd5; margin:16px 0 20px;">
+                                <strong style="color:#dec79f;">Email Order Confirmations:</strong>
+                                Confirmation emails will be sent to you and ${uniqueShops.length} shop${uniqueShops.length === 1 ? '' : 's'} (${uniqueShops.map(esc).join(', ')}) as soon as you complete delivery details.
                             </div>
 
                             <button type="button" class="btn-gold" style="width:100%; padding:15px; font-size:12px;" onclick="AppRouter.go('checkout')">
@@ -2438,15 +2560,16 @@
                                 <input type="text" name="buyerName" required value="${esc(user.name)}" placeholder="Full Name" class="luxury-input" style="width:100%;">
                             </div>
                             <div class="field-group">
-                                <label class="field-label" style="color:#25d366;">WhatsApp / Mobile Number (For Confirmation) *</label>
-                                <input type="tel" name="buyerPhone" required value="${esc(user.phone || user.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.4);">
-                                <div style="font-size:11px; color:#9ca3af; margin-top:4px;">Include country code (e.g. +923001234567) to receive your WhatsApp order confirmation.</div>
+                                <label class="field-label">Phone Number *</label>
+                                <input type="tel" name="buyerPhone" required value="${esc(user.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
+                                <div style="font-size:11px; color:#9ca3af; margin-top:4px;">Used by our insured courier for delivery updates.</div>
                             </div>
                         </div>
 
                         <div class="field-group">
-                            <label class="field-label">Email Address *</label>
-                            <input type="email" name="buyerEmail" required value="${esc(user.email)}" placeholder="buyer@example.com" class="luxury-input" style="width:100%;">
+                            <label class="field-label" style="color:#dec79f;">Email Address (For Order Confirmation) *</label>
+                            <input type="email" name="buyerEmail" required value="${esc(user.email)}" placeholder="buyer@example.com" class="luxury-input" style="width:100%; border-color:rgba(197,159,93,0.45);">
+                            <div style="font-size:11px; color:#9ca3af; margin-top:4px;">Your order confirmation receipt will be emailed to this address.</div>
                         </div>
 
                         <div class="field-group">
@@ -2533,9 +2656,9 @@
                             <strong style="color:#dec79f; font-size:22px;">${formatMoney(cart.subtotal)}</strong>
                         </div>
 
-                        <div style="padding:12px; border-radius:12px; background:rgba(37,211,102,0.08); border:1px solid rgba(37,211,102,0.28); font-size:12px; color:#a7f3d0; margin-top:16px;">
-                            <strong style="color:#25d366;">Dual WhatsApp Notifications:</strong>
-                            You will receive an order confirmation on your WhatsApp, and ${uniqueShops.map(esc).join(', ')} will immediately receive your order details.
+                        <div style="padding:12px; border-radius:12px; background:rgba(197,159,93,0.08); border:1px solid rgba(197,159,93,0.3); font-size:12px; color:#e5dfd5; margin-top:16px;">
+                            <strong style="color:#dec79f;">Dual Email Confirmations:</strong>
+                            You will receive a personal order confirmation email, and ${uniqueShops.map(esc).join(', ')} will immediately receive your order details by email.
                         </div>
                     </aside>
                 </div>
@@ -2560,7 +2683,7 @@
                         <h1 class="mp-title">${esc(user.name)}</h1>
                         <p class="mp-subtitle">
                             ${esc(user.email)}
-                            ${user.whatsappNumber ? ` &bull; <span style="color:#25d366;">WhatsApp: ${esc(user.whatsappNumber)}</span>` : ''}
+                            ${user.phone ? ` &bull; <span style="color:#dec79f;">Phone: ${esc(user.phone)}</span>` : ''}
                         </p>
                     </div>
                     <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -2614,14 +2737,14 @@
                                     </div>
                                     <div style="font-size:12px; color:#9ca3af; margin-bottom:10px;">Delivery: ${esc(o.shippingAddress)}</div>
                                     ${(() => {
-                                        const bwa = o.buyerWhatsappNotification || {};
-                                        if (!bwa.status && !bwa.recipientNumber) return '';
-                                        const cls = bwa.status === 'SENT' ? 'sent' : bwa.status === 'FAILED' ? 'failed' : 'ready';
+                                        const bem = o.buyerEmailNotification || {};
+                                        if (!bem.status && !bem.recipientEmail) return '';
+                                        const cls = bem.status === 'SENT' ? 'sent' : bem.status === 'FAILED' ? 'failed' : 'ready';
                                         return `
                                             <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
-                                                <span class="wa-badge ${cls}">WhatsApp Confirmation: ${esc(bwa.status || 'LOGGED')}</span>
-                                                ${bwa.waLink ? `<a href="${esc(bwa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; padding:5px 12px; font-size:10px;">Open Confirmation</a>` : ''}
-                                                <button type="button" class="filter-pill" style="padding:5px 11px; font-size:10px;" onclick="resendBuyerOrderWhatsApp('${esc(o.id)}')">Resend Confirmation</button>
+                                                <span class="status-badge ${cls}">Confirmation Email: ${esc(bem.status || 'LOGGED')}</span>
+                                                ${bem.previewUrl ? `<a href="${esc(bem.previewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-email" style="text-decoration:none; padding:5px 12px; font-size:10px;">View Email Preview</a>` : ''}
+                                                <button type="button" class="filter-pill" style="padding:5px 11px; font-size:10px;" onclick="resendBuyerOrderEmail('${esc(o.id)}')">Resend Confirmation Email</button>
                                             </div>
                                         `;
                                     })()}
@@ -2657,7 +2780,7 @@
         `;
     }
 
-    /* ================= SELLER PORTAL (SHOP CREATION + MANAGEMENT + WHATSAPP) ================= */
+    /* ================= SELLER PORTAL (SHOP CREATION + MANAGEMENT + EMAIL ALERTS) ================= */
     function renderSellerPortal() {
         const user = AppState.user;
         const shop = AppState.sellerShop;
@@ -2670,7 +2793,7 @@
                     <span class="mp-kicker">Step 2 of Seller Onboarding</span>
                     <h2 style="font-family:'Italiana',serif; font-size:38px; color:#fff6ed; margin-bottom:10px;">Create Your Shop / Atelier</h2>
                     <p style="font-size:14px; color:#9ca3af; margin-bottom:24px; line-height:1.65;">
-                        Complete your shop details below to launch your storefront in the Éternelle marketplace. Every order placed on your shop will send an instant notification to your WhatsApp number.
+                        Complete your shop details below to launch your storefront in the Éternelle marketplace. Every order placed on your shop will immediately send a detailed confirmation email to your shop alert inbox.
                     </p>
 
                     <form onsubmit="event.preventDefault(); submitCreateShop(this);">
@@ -2693,8 +2816,8 @@
                                 <input type="text" name="origin" required placeholder="e.g. Karachi, Pakistan" class="luxury-input" style="width:100%;">
                             </div>
                             <div class="field-group">
-                                <label class="field-label" style="color:#25d366;">WhatsApp Order Notification Number *</label>
-                                <input type="tel" name="whatsappNumber" required value="${esc(user.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.45);">
+                                <label class="field-label" style="color:#dec79f;">Order Notification Email *</label>
+                                <input type="email" name="contactEmail" required value="${esc(user.email || '')}" placeholder="orders@youratelier.com" class="luxury-input" style="width:100%; border-color:rgba(197,159,93,0.48);">
                             </div>
                         </div>
 
@@ -2716,8 +2839,8 @@
 
                         <div class="grid-2">
                             <div class="field-group">
-                                <label class="field-label">Shop Contact Email</label>
-                                <input type="email" name="contactEmail" value="${esc(user.email)}" class="luxury-input" style="width:100%;">
+                                <label class="field-label">Contact Phone (Optional)</label>
+                                <input type="tel" name="phone" value="${esc(user.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                             </div>
                             <div class="field-group">
                                 <label class="field-label">Banner Image URL (Optional)</label>
@@ -2739,9 +2862,9 @@
             pendingOrders: 0,
             grossRevenue: 0,
             netPayout: 0,
-            waAlertsCount: AppState.notifications.length
+            emailAlertsCount: AppState.notifications.length
         };
-        const gw = AppState.whatsappGateway || {};
+        const gw = AppState.emailGateway || {};
 
         let tabHtml = '';
         if (AppState.sellerTab === 'inventory') {
@@ -2800,13 +2923,13 @@
                     <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Incoming Shop Orders (${AppState.sellerOrders.length})</h3>
                     ${
                         AppState.sellerOrders.length === 0
-                            ? `<p style="color:#9ca3af; padding:24px 0;">No orders placed on your shop yet. When a buyer orders your products, it will appear here and trigger a WhatsApp notification to <strong style="color:#25d366;">${esc(shop.whatsappNumber)}</strong>.</p>`
+                            ? `<p style="color:#9ca3af; padding:24px 0;">No orders placed on your shop yet. When a buyer orders your products, it will appear here and send an order alert email to <strong style="color:#dec79f;">${esc(shop.contactEmail || user.email)}</strong>.</p>`
                             : `
                         <div style="display:flex; flex-direction:column; gap:14px;">
                             ${AppState.sellerOrders
                                 .map((o) => {
-                                    const wa = o.whatsappNotification || {};
-                                    const waCls = wa.status === 'SENT' ? 'sent' : wa.status === 'FAILED' ? 'failed' : 'ready';
+                                    const em = o.sellerEmailNotification || {};
+                                    const emCls = em.status === 'SENT' ? 'sent' : em.status === 'FAILED' ? 'failed' : 'ready';
                                     return `
                                     <div class="order-card">
                                         <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:12px;">
@@ -2816,7 +2939,7 @@
                                                 <div style="font-size:12px; color:#9ca3af; margin-top:2px;">${formatDate(o.createdAt)}</div>
                                             </div>
                                             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                                                <span class="wa-badge ${waCls}">WhatsApp: ${esc(wa.status || 'LOGGED')}</span>
+                                                <span class="status-badge ${emCls}">Email Alert: ${esc(em.status || 'LOGGED')}</span>
                                                 <select class="luxury-select" style="padding:6px 10px; font-size:12px;" onchange="updateSellerOrderStatus('${esc(o.id)}', this.value)">
                                                     ${['Processing', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled']
                                                         .map((st) => `<option value="${st}" ${o.status === st ? 'selected' : ''}>${st}</option>`)
@@ -2844,15 +2967,15 @@
                                             </div>
                                         </div>
 
-                                        ${wa.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:12px; margin-bottom:10px;">${esc(wa.error)}</div>` : ''}
+                                        ${em.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:12px; margin-bottom:10px;">${esc(em.error)}</div>` : ''}
 
                                         <div style="display:flex; gap:10px; flex-wrap:wrap;">
                                             ${
-                                                wa.waLink
-                                                    ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; padding:7px 14px; font-size:11px;">Open WhatsApp Alert</a>`
+                                                em.previewUrl
+                                                    ? `<a href="${esc(em.previewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-email" style="text-decoration:none; padding:7px 14px; font-size:11px;">View Email Preview</a>`
                                                     : ''
                                             }
-                                            <button type="button" class="filter-pill" onclick="resendOrderWhatsApp('${esc(o.id)}')">Resend WhatsApp Alert</button>
+                                            <button type="button" class="filter-pill" onclick="resendSellerOrderEmail('${esc(o.id)}')">Resend Order Email</button>
                                         </div>
                                     </div>
                                 `;
@@ -2863,19 +2986,19 @@
                     }
                 </div>
             `;
-        } else if (AppState.sellerTab === 'whatsapp') {
+        } else if (AppState.sellerTab === 'emails') {
             tabHtml = `
-                <div class="panel-card" style="border-color:rgba(37,211,102,0.35);">
+                <div class="panel-card" style="border-color:rgba(197,159,93,0.4);">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px; margin-bottom:18px;">
                         <div>
-                            <span class="mp-kicker" style="color:#25d366;">WhatsApp Order Notification Engine</span>
-                            <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">Connected to ${esc(shop.whatsappNumber)}</h3>
+                            <span class="mp-kicker">Email Order Notifications</span>
+                            <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">Connected to ${esc(shop.contactEmail || user.email)}</h3>
                             <p style="font-size:13px; color:#9ca3af; margin-top:4px;">
-                                Active Mode: <strong style="color:#dec79f;">${esc(gw.activeProvider || 'WHATSAPP_LINK')}</strong> — ${esc(gw.description || '')}
+                                Status: <strong style="color:#dec79f;">${esc(gw.description || 'Active Email Delivery')}</strong>
                             </p>
                         </div>
                         <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                            <button type="button" class="btn-whatsapp" onclick="sendTestWhatsApp()">Send Test WhatsApp Alert</button>
+                            <button type="button" class="btn-email" onclick="sendTestEmail()">Send Test Email</button>
                             ${
                                 AppState.unreadNotifications > 0
                                     ? `<button type="button" class="filter-pill" onclick="markAllNotificationsRead()">Mark All Read</button>`
@@ -2886,25 +3009,25 @@
 
                     ${
                         AppState.notifications.length === 0
-                            ? `<p style="color:#9ca3af;">No WhatsApp notifications logged yet. Click "Send Test WhatsApp Alert" above or place a test order from a Buyer account.</p>`
+                            ? `<p style="color:#9ca3af;">No email alerts logged yet. Click "Send Test Email" above or place a test order from a Buyer account.</p>`
                             : `
                         <div style="display:flex; flex-direction:column; gap:12px;">
                             ${AppState.notifications
                                 .map(
                                     (n) => `
-                                <div class="order-card" style="${!n.read ? 'border-color:rgba(37,211,102,0.45);' : ''}">
+                                <div class="order-card" style="${!n.read ? 'border-color:rgba(197,159,93,0.5);' : ''}">
                                     <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:8px;">
                                         <div>
                                             <strong style="color:#fff6ed;">${esc(n.title)}</strong>
-                                            <div style="font-size:11px; color:#9ca3af;">To: <span style="color:#25d366;">${esc(n.recipientNumber)}</span> &bull; ${formatDate(n.createdAt)}</div>
+                                            <div style="font-size:11px; color:#9ca3af;">To: <span style="color:#dec79f;">${esc(n.recipientEmail)}</span> &bull; ${formatDate(n.createdAt)}</div>
                                         </div>
-                                        <span class="wa-badge ${n.deliveryStatus === 'SENT' ? 'sent' : n.deliveryStatus === 'FAILED' ? 'failed' : 'ready'}">${esc(n.deliveryStatus)} (${esc(n.provider)})</span>
+                                        <span class="status-badge ${n.deliveryStatus === 'SENT' ? 'sent' : n.deliveryStatus === 'FAILED' ? 'failed' : 'ready'}">${esc(n.deliveryStatus)}</span>
                                     </div>
                                     ${n.error ? `<div style="padding:10px 12px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:12px; margin-bottom:10px;">${esc(n.error)}</div>` : ''}
-                                    <pre class="wa-preview-box" style="max-height:140px;">${esc(n.message)}</pre>
+                                    <pre class="email-preview-box" style="max-height:140px;">${esc(n.message)}</pre>
                                     ${
-                                        n.waLink
-                                            ? `<div style="margin-top:10px;"><a href="${esc(n.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; padding:7px 14px; font-size:11px;">Open in WhatsApp &rarr;</a></div>`
+                                        n.previewUrl
+                                            ? `<div style="margin-top:10px;"><a href="${esc(n.previewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-email" style="text-decoration:none; padding:7px 14px; font-size:11px;">Open Email Preview &rarr;</a></div>`
                                             : ''
                                     }
                                 </div>
@@ -2920,7 +3043,7 @@
             const shopCats = AppState.shopCategories;
             tabHtml = `
                 <div class="panel-card">
-                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:18px;">Shop Settings &amp; WhatsApp Configuration</h3>
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:18px;">Shop Settings &amp; Email Alerts</h3>
                     <form onsubmit="event.preventDefault(); submitUpdateShop(this);">
                         <div class="grid-2">
                             <div class="field-group">
@@ -2942,8 +3065,8 @@
                                 <input type="text" name="origin" required value="${esc(shop.origin)}" class="luxury-input" style="width:100%;">
                             </div>
                             <div class="field-group">
-                                <label class="field-label" style="color:#25d366;">WhatsApp Notification Number *</label>
-                                <input type="tel" name="whatsappNumber" required value="${esc(shop.whatsappNumber)}" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.45);">
+                                <label class="field-label" style="color:#dec79f;">Order Notification Email *</label>
+                                <input type="email" name="contactEmail" required value="${esc(shop.contactEmail || user.email || '')}" class="luxury-input" style="width:100%; border-color:rgba(197,159,93,0.48);">
                             </div>
                         </div>
                         <div class="field-group">
@@ -2962,8 +3085,8 @@
                         </div>
                         <div class="grid-2">
                             <div class="field-group">
-                                <label class="field-label">Contact Email</label>
-                                <input type="email" name="contactEmail" value="${esc(shop.contactEmail || '')}" class="luxury-input" style="width:100%;">
+                                <label class="field-label">Contact Phone (Optional)</label>
+                                <input type="tel" name="phone" value="${esc(shop.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                             </div>
                             <div class="field-group">
                                 <label class="field-label">Banner Image URL</label>
@@ -2995,16 +3118,16 @@
                     <div style="font-size:11px; color:#dec79f; margin-top:4px;">${stats.pendingOrders} Processing</div>
                 </div>
                 <div class="kpi-card">
-                    <div class="field-label">WhatsApp Order Alerts</div>
-                    <strong style="font-size:17px; color:#25d366;">${esc(shop.whatsappNumber)}</strong>
-                    <div style="font-size:11px; color:#9ca3af; margin-top:4px;">${stats.waAlertsCount} Alert${stats.waAlertsCount === 1 ? '' : 's'} Logged</div>
+                    <div class="field-label">Email Order Alerts</div>
+                    <strong style="font-size:15px; color:#dec79f; word-break:break-word;">${esc(shop.contactEmail || user.email)}</strong>
+                    <div style="font-size:11px; color:#9ca3af; margin-top:4px;">${stats.emailAlertsCount || 0} Email Alert${(stats.emailAlertsCount || 0) === 1 ? '' : 's'} Logged</div>
                 </div>
             </div>
 
             <div class="portal-tabs">
                 <button type="button" class="filter-pill ${AppState.sellerTab === 'inventory' ? 'active' : ''}" onclick="AppState.sellerTab='inventory'; renderMarketplaceView();">Inventory (${AppState.sellerProducts.length})</button>
                 <button type="button" class="filter-pill ${AppState.sellerTab === 'orders' ? 'active' : ''}" onclick="AppState.sellerTab='orders'; renderMarketplaceView();">Shop Orders (${AppState.sellerOrders.length})</button>
-                <button type="button" class="filter-pill ${AppState.sellerTab === 'whatsapp' ? 'active' : ''}" onclick="AppState.sellerTab='whatsapp'; renderMarketplaceView();">WhatsApp Alerts (${AppState.notifications.length})</button>
+                <button type="button" class="filter-pill ${AppState.sellerTab === 'emails' ? 'active' : ''}" onclick="AppState.sellerTab='emails'; renderMarketplaceView();">Email Alerts (${AppState.notifications.length})</button>
                 <button type="button" class="filter-pill ${AppState.sellerTab === 'settings' ? 'active' : ''}" onclick="AppState.sellerTab='settings'; renderMarketplaceView();">Shop Settings &amp; Security</button>
                 <button type="button" class="filter-pill" onclick="AppRouter.go('categories', { category: 'All', shopSlug: '${esc(shop.slug)}' })">View Live Storefront &rarr;</button>
             </div>
@@ -3023,8 +3146,8 @@
                         <input type="text" name="name" required value="${esc(user.name)}" class="luxury-input" style="width:100%;">
                     </div>
                     <div class="field-group">
-                        <label class="field-label">${user.role === 'SELLER' ? 'WhatsApp Number' : 'Phone Number'}</label>
-                        <input type="tel" name="${user.role === 'SELLER' ? 'whatsappNumber' : 'phone'}" value="${esc(user.role === 'SELLER' ? user.whatsappNumber : user.phone)}" class="luxury-input" style="width:100%;">
+                        <label class="field-label">Phone Number</label>
+                        <input type="tel" name="phone" value="${esc(user.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                     </div>
                     ${
                         user.role === 'BUYER'
@@ -3102,13 +3225,13 @@
                                         <img src="${esc(s.banner)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(s.name)}" style="width:62px; height:62px; border-radius:12px; object-fit:cover; border:1px solid rgba(197,159,93,0.28);">
                                         <div>
                                             <strong style="color:#fff6ed; font-size:16px;">${esc(s.name)}</strong>
-                                            <span class="wa-badge ${s.status === 'VERIFIED' ? 'sent' : s.status === 'SUSPENDED' ? 'failed' : 'ready'}" style="margin-left:8px;">${esc(s.status)}</span>
+                                            <span class="status-badge ${s.status === 'VERIFIED' ? 'sent' : s.status === 'SUSPENDED' ? 'failed' : 'ready'}" style="margin-left:8px;">${esc(s.status)}</span>
                                             <div style="font-size:12px; color:#9ca3af; margin-top:4px;">
                                                 ${esc(s.categoryName || 'Uncategorized')} &bull; ${esc(s.origin)} &bull; ${s.productCount || 0} Piece${s.productCount === 1 ? '' : 's'}
                                             </div>
                                             <div style="font-size:12px; color:#9ca3af; margin-top:2px;">
                                                 Owner: <span style="color:#d1d5db;">${esc(s.ownerName || 'N/A')}</span> (${esc(s.ownerEmail || '')}) &bull;
-                                                WhatsApp: <span style="color:#25d366;">${esc(s.whatsappNumber || 'N/A')}</span>
+                                                Order Email: <span style="color:#dec79f;">${esc(s.contactEmail || s.ownerEmail || 'N/A')}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -3181,7 +3304,7 @@
                                         <img src="${esc(p.image)}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="${esc(p.title)}" style="width:60px; height:60px; border-radius:12px; object-fit:cover;">
                                         <div>
                                             <strong style="color:#fff6ed; font-size:15px;">${esc(p.title)}</strong>
-                                            <span class="wa-badge ${p.status === 'APPROVED' ? 'sent' : p.status === 'DELISTED' ? 'failed' : 'ready'}" style="margin-left:8px;">${esc(p.status)}</span>
+                                            <span class="status-badge ${p.status === 'APPROVED' ? 'sent' : p.status === 'DELISTED' ? 'failed' : 'ready'}" style="margin-left:8px;">${esc(p.status)}</span>
                                             <div style="font-size:12px; color:#9ca3af; margin-top:3px;">
                                                 Shop: <strong style="color:#dec79f;">${esc(p.shopName || 'Unassigned')}</strong> &bull;
                                                 ${esc(p.categoryName || 'Uncategorized')} &bull; ${esc(p.metal)} &bull; ${esc(p.carat)}
@@ -3228,7 +3351,7 @@
                                     <div>
                                         <strong style="color:#fff6ed;">${esc(c.name)}</strong>
                                         <span class="filter-pill" style="margin-left:8px; padding:3px 9px;">${esc(c.type)}</span>
-                                        <span class="wa-badge ${c.isActive ? 'sent' : 'ready'}" style="margin-left:6px;">${c.isActive ? 'Active' : 'Archived'}</span>
+                                        <span class="status-badge ${c.isActive ? 'sent' : 'ready'}" style="margin-left:6px;">${c.isActive ? 'Active' : 'Archived'}</span>
                                         <div style="font-size:12px; color:#9ca3af; margin-top:4px;">${esc(c.label)} &bull; ${c.itemCount || 0} linked &bull; Order: ${c.sortOrder ?? 0}</div>
                                     </div>
                                 </div>
@@ -3253,7 +3376,7 @@
                     !uq ||
                     (u.name || '').toLowerCase().includes(uq) ||
                     (u.email || '').toLowerCase().includes(uq) ||
-                    (u.whatsappNumber || '').toLowerCase().includes(uq) ||
+                    (u.phone || '').toLowerCase().includes(uq) ||
                     (u.shopName || '').toLowerCase().includes(uq);
                 return matchRole && matchStatus && matchQ;
             });
@@ -3284,7 +3407,7 @@
                                 .join('')}
                         </div>
                         <div class="filter-inputs">
-                            <input id="admin-user-search" type="text" class="luxury-input" placeholder="Search name, email, shop, WA..." value="${esc(AppState.adminUserSearch)}" oninput="AppState.adminUserSearch=this.value; renderMarketplaceView();">
+                            <input id="admin-user-search" type="text" class="luxury-input" placeholder="Search name, email, shop, phone..." value="${esc(AppState.adminUserSearch)}" oninput="AppState.adminUserSearch=this.value; renderMarketplaceView();">
                             <select class="luxury-select" onchange="AppState.adminUserStatusFilter=this.value; renderMarketplaceView();">
                                 <option value="ALL" ${AppState.adminUserStatusFilter === 'ALL' ? 'selected' : ''}>All Statuses</option>
                                 <option value="ACTIVE" ${AppState.adminUserStatusFilter === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
@@ -3308,10 +3431,10 @@
                                         <div style="flex:1; min-width:240px;">
                                             <strong style="color:#fff6ed; font-size:15px;">${esc(u.name)}</strong>
                                             <span class="filter-pill active" style="margin-left:8px; padding:3px 9px;">${esc(u.role)}</span>
-                                            <span class="wa-badge ${statusCls}" style="margin-left:6px;">${esc(u.status)}</span>
+                                            <span class="status-badge ${statusCls}" style="margin-left:6px;">${esc(u.status)}</span>
                                             <div style="font-size:12px; color:#9ca3af; margin-top:4px;">
                                                 ${esc(u.email)}
-                                                ${u.whatsappNumber ? ` &bull; <span style="color:#25d366;">WA: ${esc(u.whatsappNumber)}</span>` : ''}
+                                                ${u.phone ? ` &bull; <span style="color:#d1d5db;">Phone: ${esc(u.phone)}</span>` : ''}
                                                 ${u.shopName ? ` &bull; Shop: <strong style="color:#dec79f;">${esc(u.shopName)}</strong>` : ''}
                                             </div>
                                             ${u.status === 'BANNED' && u.banReason ? `<div style="font-size:11px; color:#fca5a5; margin-top:4px;">Ban Reason: ${esc(u.banReason)}</div>` : ''}
@@ -3357,7 +3480,7 @@
                             <div class="order-card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                                 <div>
                                     <strong style="color:#fff6ed;">${esc(o.subOrderNumber)}</strong> (${esc(o.shopName)})
-                                    <div style="font-size:12px; color:#9ca3af;">Buyer: ${esc(o.buyerName)} &bull; ${formatDate(o.createdAt)} &bull; WhatsApp: ${esc(o.whatsappNotification?.status || 'N/A')}</div>
+                                    <div style="font-size:12px; color:#9ca3af;">Buyer: ${esc(o.buyerName)} &bull; ${formatDate(o.createdAt)} &bull; Email Alert: ${esc(o.sellerEmailNotification?.status || 'N/A')}</div>
                                 </div>
                                 <div>
                                     <strong style="color:#dec79f; margin-right:10px;">${formatMoney(o.grossAmount)}</strong>

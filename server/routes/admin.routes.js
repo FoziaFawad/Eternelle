@@ -16,12 +16,11 @@ const {
     isValidObjectId,
     validateEmail,
     validatePasswordStrength,
-    normalizeWhatsAppNumber,
     sanitizeImageUrl
 } = require('../middleware/validate');
 const { revokeAllUserSessions } = require('../services/tokenService');
 const { recordAudit } = require('../services/auditService');
-const { getWhatsAppConfigStatus } = require('../services/whatsappService');
+const { getEmailConfigStatus } = require('../services/emailService');
 
 const router = express.Router();
 
@@ -51,7 +50,7 @@ router.get(
             User.countDocuments({ status: USER_STATUS.BANNED }),
             Shop.find()
                 .populate('categoryId', 'name slug')
-                .populate('ownerId', 'name email whatsappNumber')
+                .populate('ownerId', 'name email phone')
                 .sort({ createdAt: -1 }),
             Product.aggregate([{ $group: { _id: '$shopId', count: { $sum: 1 } } }]),
             Product.countDocuments(),
@@ -108,7 +107,7 @@ router.get(
                 };
             }),
             recentLogs: recentLogs.map((l) => l.toJSON()),
-            whatsappGateway: getWhatsAppConfigStatus()
+            emailGateway: getEmailConfigStatus()
         });
     })
 );
@@ -127,8 +126,8 @@ router.patch(
             origin,
             description,
             specialties,
-            whatsappNumber,
             contactEmail,
+            phone,
             address,
             banner,
             status,
@@ -163,12 +162,12 @@ router.patch(
                       .filter(Boolean)
                       .slice(0, 8);
         }
-        if (whatsappNumber !== undefined && String(whatsappNumber).trim()) {
-            const wa = normalizeWhatsAppNumber(whatsappNumber);
-            if (!wa.valid) throw new HttpError(400, wa.message);
-            shop.whatsappNumber = wa.e164;
+        if (contactEmail !== undefined) {
+            const cleanContact = String(contactEmail).trim().toLowerCase();
+            if (!validateEmail(cleanContact)) throw new HttpError(400, 'Please enter a valid contact email address.');
+            shop.contactEmail = cleanContact;
         }
-        if (contactEmail !== undefined) shop.contactEmail = String(contactEmail).trim().toLowerCase();
+        if (phone !== undefined) shop.phone = String(phone).trim().slice(0, 40);
         if (address !== undefined) shop.address = String(address).trim();
         if (banner !== undefined) shop.banner = sanitizeImageUrl(banner, shop.banner);
         if (status !== undefined) {
@@ -271,7 +270,7 @@ router.get(
 router.post(
     '/users',
     asyncHandler(async (req, res) => {
-        const { name, email, password, role, whatsappNumber, phone, shippingAddress } = req.body || {};
+        const { name, email, password, role, phone, shippingAddress } = req.body || {};
 
         const cleanName = String(name || '').trim();
         const cleanEmail = String(email || '').trim().toLowerCase();
@@ -292,17 +291,6 @@ router.post(
             throw new HttpError(400, pwCheck.message);
         }
 
-        let cleanWa = '';
-        if (cleanRole === USER_ROLES.SELLER) {
-            const waCheck = normalizeWhatsAppNumber(whatsappNumber);
-            if (!waCheck.valid) throw new HttpError(400, waCheck.message);
-            cleanWa = waCheck.e164;
-        } else if (whatsappNumber && String(whatsappNumber).trim()) {
-            const waCheck = normalizeWhatsAppNumber(whatsappNumber);
-            if (!waCheck.valid) throw new HttpError(400, waCheck.message);
-            cleanWa = waCheck.e164;
-        }
-
         if (await User.exists({ email: cleanEmail })) {
             throw new HttpError(409, 'A user with this email already exists.');
         }
@@ -313,9 +301,9 @@ router.post(
             email: cleanEmail,
             passwordHash,
             role: cleanRole,
-            whatsappNumber: cleanWa,
-            phone: String(phone || cleanWa || '').trim(),
+            phone: String(phone || '').trim().slice(0, 40),
             shippingAddress: String(shippingAddress || '').trim(),
+            emailVerified: true,
             status: USER_STATUS.ACTIVE
         });
 
@@ -344,7 +332,7 @@ router.patch(
         if (!user) throw new HttpError(404, 'User not found.');
 
         const isSelf = String(user._id) === String(req.user._id);
-        const { name, email, role, status, banReason, whatsappNumber, phone, shippingAddress } = req.body || {};
+        const { name, email, role, status, banReason, phone, shippingAddress } = req.body || {};
 
         if (name !== undefined) {
             const cleanName = String(name).trim();
@@ -385,16 +373,6 @@ router.patch(
             user.role = nextRole;
         }
 
-        if (whatsappNumber !== undefined) {
-            const trimmed = String(whatsappNumber).trim();
-            if (trimmed) {
-                const wa = normalizeWhatsAppNumber(trimmed);
-                if (!wa.valid) throw new HttpError(400, wa.message);
-                user.whatsappNumber = wa.e164;
-            } else {
-                user.whatsappNumber = '';
-            }
-        }
         if (phone !== undefined) user.phone = String(phone).trim().slice(0, 40);
         if (shippingAddress !== undefined) user.shippingAddress = String(shippingAddress).trim().slice(0, 300);
 

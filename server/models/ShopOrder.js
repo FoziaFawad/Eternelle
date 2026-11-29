@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { ORDER_STATUS } = require('./Order');
+const { ORDER_STATUS, emailDeliverySchema } = require('./Order');
 
 const orderLineItemSchema = new mongoose.Schema(
     {
@@ -11,24 +11,6 @@ const orderLineItemSchema = new mongoose.Schema(
         carat: { type: String, default: '' },
         hallmark: { type: String, default: '' },
         image: { type: String, default: '' }
-    },
-    { _id: false }
-);
-
-const whatsappDeliverySchema = new mongoose.Schema(
-    {
-        status: {
-            type: String,
-            enum: ['SENT', 'READY_LINK', 'FAILED', 'PENDING'],
-            default: 'PENDING'
-        },
-        provider: { type: String, default: 'WHATSAPP_LINK' },
-        recipientNumber: { type: String, default: '' },
-        messageText: { type: String, default: '' },
-        waLink: { type: String, default: '' },
-        providerMessageId: { type: String, default: '' },
-        sentAt: { type: Date, default: null },
-        error: { type: String, default: '' }
     },
     { _id: false }
 );
@@ -87,8 +69,8 @@ const shopOrderSchema = new mongoose.Schema(
             default: ORDER_STATUS.PROCESSING,
             index: true
         },
-        whatsappNotification: {
-            type: whatsappDeliverySchema,
+        sellerEmailNotification: {
+            type: emailDeliverySchema,
             default: () => ({})
         }
     },

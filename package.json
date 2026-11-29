@@ -1,7 +1,7 @@
 {
   "name": "eternelle-gems-marketplace",
   "version": "2.0.0",
-  "description": "Éternelle Gems — Full-Stack Multi-Vendor Luxury Jewelry & Gemstone Marketplace backed by MongoDB with Production Auth and WhatsApp Seller Notifications",
+  "description": "Éternelle Gems — Full-Stack Multi-Vendor Luxury Jewelry & Gemstone Marketplace backed by MongoDB with Email OTP Verification and Nodemailer Order Confirmations",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
@@ -21,6 +21,7 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.9.5",
-    "morgan": "^1.10.0"
+    "morgan": "^1.10.0",
+    "nodemailer": "^10.6.1"
   }
 }

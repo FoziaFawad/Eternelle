@@ -30,6 +30,10 @@ const userSchema = new mongoose.Schema(
             trim: true,
             index: true
         },
+        emailVerified: {
+            type: Boolean,
+            default: true
+        },
         passwordHash: {
             type: String,
             required: true,
@@ -41,11 +45,6 @@ const userSchema = new mongoose.Schema(
             default: USER_ROLES.BUYER,
             required: true,
             index: true
-        },
-        whatsappNumber: {
-            type: String,
-            trim: true,
-            default: ''
         },
         phone: {
             type: String,
@@ -103,8 +102,8 @@ userSchema.methods.toSafeJSON = function toSafeJSON() {
         id: this._id.toString(),
         name: this.name,
         email: this.email,
+        emailVerified: this.emailVerified !== false,
         role: this.role,
-        whatsappNumber: this.whatsappNumber || '',
         phone: this.phone || '',
         shippingAddress: this.shippingAddress || '',
         status: this.status,

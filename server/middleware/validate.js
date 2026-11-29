@@ -32,45 +32,6 @@ function validatePasswordStrength(password) {
     return { valid: true };
 }
 
-function normalizeWhatsAppNumber(input) {
-    if (typeof input !== 'string' || !input.trim()) {
-        return { valid: false, e164: '', digits: '', message: 'WhatsApp number is required.' };
-    }
-    let cleaned = input.trim().replace(/[\s\-().]/g, '');
-    if (cleaned.startsWith('00')) {
-        cleaned = '+' + cleaned.slice(2);
-    }
-    if (cleaned.startsWith('0')) {
-        return {
-            valid: false,
-            e164: '',
-            digits: '',
-            message: 'Include country code without leading 0 (e.g. +923001234567 instead of 03001234567).'
-        };
-    }
-    if (!cleaned.startsWith('+')) {
-        cleaned = '+' + cleaned;
-    }
-    const digits = cleaned.replace(/\D/g, '');
-    if (digits.startsWith('0') || digits.length < 10 || digits.length > 15) {
-        return {
-            valid: false,
-            e164: '',
-            digits: '',
-            message: 'Enter a valid WhatsApp number with country code (10–15 digits, e.g. +923001234567).'
-        };
-    }
-    if (digits.startsWith('92') && digits.length !== 12) {
-        return {
-            valid: false,
-            e164: '',
-            digits: '',
-            message: 'Pakistan WhatsApp numbers must be 12 digits (+92 followed by 10 digits, e.g. +923001234567).'
-        };
-    }
-    return { valid: true, e164: '+' + digits, digits };
-}
-
 function slugify(value) {
     return String(value || '')
         .toLowerCase()
@@ -96,7 +57,6 @@ function sanitizeImageUrl(url, fallback = '') {
 module.exports = {
     validateEmail,
     validatePasswordStrength,
-    normalizeWhatsAppNumber,
     slugify,
     isValidObjectId,
     sanitizeImageUrl

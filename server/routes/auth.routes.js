@@ -1,15 +1,14 @@
 const express = require('express');
+const crypto = require('crypto');
+const config = require('../config/env');
 const { User, USER_ROLES, USER_STATUS } = require('../models/User');
+const { PendingRegistration } = require('../models/PendingRegistration');
 const { RefreshToken } = require('../models/RefreshToken');
 const { Shop } = require('../models/Shop');
 const { Notification } = require('../models/Notification');
 const { authenticate } = require('../middleware/auth');
 const { authLimiter, asyncHandler, HttpError } = require('../middleware/security');
-const {
-    validateEmail,
-    validatePasswordStrength,
-    normalizeWhatsAppNumber
-} = require('../middleware/validate');
+const { validateEmail, validatePasswordStrength } = require('../middleware/validate');
 const {
     COOKIE_NAMES,
     hashToken,
@@ -20,12 +19,36 @@ const {
     revokeAllUserSessions
 } = require('../services/tokenService');
 const { recordAudit } = require('../services/auditService');
-const { getWhatsAppConfigStatus } = require('../services/whatsappService');
+const { sendVerificationCodeEmail, getEmailConfigStatus } = require('../services/emailService');
 
 const router = express.Router();
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
+const OTP_EXPIRY_MINUTES = 10;
+const OTP_EXPIRY_MS = OTP_EXPIRY_MINUTES * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
+const OTP_MAX_RESENDS = 5;
+
+function hashOtp(code) {
+    return crypto.createHash('sha256').update(String(code)).digest('hex');
+}
+
+function generateSixDigitCode() {
+    return String(crypto.randomInt(100000, 999999));
+}
+
+function constantTimeHashEquals(hashA, hashB) {
+    try {
+        const bufA = Buffer.from(String(hashA || ''), 'hex');
+        const bufB = Buffer.from(String(hashB || ''), 'hex');
+        if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+        return crypto.timingSafeEqual(bufA, bufB);
+    } catch {
+        return false;
+    }
+}
 
 async function buildSessionPayload(user) {
     let shop = null;
@@ -40,7 +63,7 @@ async function buildSessionPayload(user) {
         user: user.toSafeJSON(),
         shop: shop ? shop.toJSON() : null,
         unreadNotifications,
-        whatsappGateway: getWhatsAppConfigStatus()
+        emailGateway: getEmailConfigStatus()
     };
 }
 
@@ -54,7 +77,6 @@ router.post(
             password,
             confirmPassword,
             role,
-            whatsappNumber,
             phone,
             shippingAddress
         } = req.body || {};
@@ -84,63 +106,234 @@ router.post(
             throw new HttpError(400, 'Password and confirmation password do not match.');
         }
 
-        let normalizedWa = '';
-        if (cleanRole === USER_ROLES.SELLER) {
-            const waCheck = normalizeWhatsAppNumber(whatsappNumber);
-            if (!waCheck.valid) {
-                throw new HttpError(
-                    400,
-                    'Sellers must provide a valid WhatsApp number (with country code, e.g. +923001234567) to receive order notifications.'
-                );
-            }
-            normalizedWa = waCheck.e164;
-        } else if (whatsappNumber && String(whatsappNumber).trim()) {
-            const waCheck = normalizeWhatsAppNumber(whatsappNumber);
-            if (!waCheck.valid) {
-                throw new HttpError(400, waCheck.message);
-            }
-            normalizedWa = waCheck.e164;
-        }
-
         const existing = await User.findOne({ email: cleanEmail });
         if (existing) {
             throw new HttpError(409, 'An account with this email address already exists.');
         }
 
+        const code = generateSixDigitCode();
+        const codeHash = hashOtp(code);
         const passwordHash = await User.hashPassword(password);
-        const user = await User.create({
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MS);
+
+        await PendingRegistration.findOneAndUpdate(
+            { email: cleanEmail },
+            {
+                name: cleanName,
+                email: cleanEmail,
+                passwordHash,
+                role: cleanRole,
+                phone: String(phone || '').trim().slice(0, 40),
+                shippingAddress: String(shippingAddress || '').trim().slice(0, 300),
+                codeHash,
+                attempts: 0,
+                resendCount: 0,
+                lastSentAt: now,
+                expiresAt
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+
+        const dispatch = await sendVerificationCodeEmail({
             name: cleanName,
             email: cleanEmail,
-            passwordHash,
             role: cleanRole,
-            whatsappNumber: normalizedWa,
-            phone: String(phone || normalizedWa || '').trim(),
-            shippingAddress: String(shippingAddress || '').trim(),
-            status: USER_STATUS.ACTIVE,
-            lastLoginAt: new Date()
+            code,
+            expiresInMinutes: OTP_EXPIRY_MINUTES
         });
 
-        const { accessToken } = await issueAuthSession(res, user, req);
+        if (dispatch.status === 'FAILED') {
+            await PendingRegistration.deleteOne({ email: cleanEmail });
+            throw new HttpError(
+                503,
+                dispatch.error || 'Could not send verification email right now. Please try again shortly.'
+            );
+        }
+
+        if (!config.isProd) {
+            console.log(
+                `[Auth Verification] ${cleanEmail} (${cleanRole}) | Code: ${code}${dispatch.previewUrl ? ` | Preview: ${dispatch.previewUrl}` : ''}`
+            );
+        }
+
+        return res.status(200).json({
+            verificationRequired: true,
+            email: cleanEmail,
+            role: cleanRole,
+            expiresInMinutes: OTP_EXPIRY_MINUTES,
+            message: `We sent a 6-digit verification code to ${cleanEmail}. Enter the code to create your account.`,
+            previewUrl: dispatch.previewUrl || ''
+        });
+    })
+);
+
+router.post(
+    '/verify-email',
+    authLimiter,
+    asyncHandler(async (req, res) => {
+        const { email, code } = req.body || {};
+        const cleanEmail = String(email || '').trim().toLowerCase();
+        const cleanCode = String(code || '').replace(/\s+/g, '');
+
+        if (!validateEmail(cleanEmail)) {
+            throw new HttpError(400, 'Please enter a valid email address.');
+        }
+
+        if (!/^\d{6}$/.test(cleanCode)) {
+            throw new HttpError(400, 'Please enter the 6-digit verification code from your email.');
+        }
+
+        const pending = await PendingRegistration.findOne({ email: cleanEmail });
+        if (!pending) {
+            throw new HttpError(
+                400,
+                'Verification code expired or not found. Please fill out the registration form to request a new code.'
+            );
+        }
+
+        if (pending.expiresAt.getTime() < Date.now()) {
+            await PendingRegistration.deleteOne({ _id: pending._id });
+            throw new HttpError(
+                400,
+                'This verification code has expired. Please register again to receive a fresh code.'
+            );
+        }
+
+        if (pending.attempts >= OTP_MAX_ATTEMPTS) {
+            await PendingRegistration.deleteOne({ _id: pending._id });
+            throw new HttpError(
+                429,
+                'Too many incorrect verification attempts. Please register again to receive a new code.'
+            );
+        }
+
+        const incomingHash = hashOtp(cleanCode);
+        if (!constantTimeHashEquals(incomingHash, pending.codeHash)) {
+            pending.attempts += 1;
+            if (pending.attempts >= OTP_MAX_ATTEMPTS) {
+                await PendingRegistration.deleteOne({ _id: pending._id });
+                throw new HttpError(
+                    429,
+                    'Too many incorrect verification attempts. Please register again to receive a new code.'
+                );
+            }
+            await pending.save();
+            const remaining = OTP_MAX_ATTEMPTS - pending.attempts;
+            throw new HttpError(
+                400,
+                `Invalid verification code. You have ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            );
+        }
+
+        const alreadyExists = await User.findOne({ email: cleanEmail });
+        if (alreadyExists) {
+            await PendingRegistration.deleteOne({ _id: pending._id });
+            throw new HttpError(409, 'An account with this email already exists. Please sign in.');
+        }
+
+        const user = await User.create({
+            name: pending.name,
+            email: pending.email,
+            passwordHash: pending.passwordHash,
+            role: pending.role,
+            phone: pending.phone,
+            shippingAddress: pending.shippingAddress,
+            emailVerified: true,
+            status: USER_STATUS.ACTIVE
+        });
+
+        await PendingRegistration.deleteOne({ _id: pending._id });
+
         await recordAudit({
             actor: user,
             action: 'USER_REGISTERED',
             targetType: 'User',
             targetId: user._id,
             targetLabel: `${user.email} (${user.role})`,
-            details: cleanRole === USER_ROLES.SELLER
-                ? `Registered as SELLER with WhatsApp ${normalizedWa}`
-                : 'Registered as BUYER',
+            details: `Email verified and registered as ${user.role}`,
             ipAddress: req.ip
         });
 
-        const payload = await buildSessionPayload(user);
         return res.status(201).json({
+            verified: true,
+            email: user.email,
+            role: user.role,
             message:
-                cleanRole === USER_ROLES.SELLER
-                    ? 'Seller account created! Complete your shop profile to start selling.'
-                    : 'Buyer account created! Welcome to Éternelle Gems.',
-            accessToken,
-            ...payload
+                user.role === USER_ROLES.SELLER
+                    ? 'Email verified and your Seller account has been created! Please sign in below.'
+                    : 'Email verified and your account has been created! Please sign in below.'
+        });
+    })
+);
+
+router.post(
+    '/resend-verification',
+    authLimiter,
+    asyncHandler(async (req, res) => {
+        const cleanEmail = String((req.body && req.body.email) || '').trim().toLowerCase();
+        if (!validateEmail(cleanEmail)) {
+            throw new HttpError(400, 'Please provide a valid email address.');
+        }
+
+        const pending = await PendingRegistration.findOne({ email: cleanEmail });
+        if (!pending) {
+            throw new HttpError(
+                404,
+                'No pending verification found for this email. Please complete the sign-up form again.'
+            );
+        }
+
+        const elapsedMs = Date.now() - new Date(pending.lastSentAt || 0).getTime();
+        if (elapsedMs < OTP_RESEND_COOLDOWN_MS) {
+            const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - elapsedMs) / 1000);
+            throw new HttpError(
+                429,
+                `Please wait ${waitSec} second${waitSec === 1 ? '' : 's'} before requesting another code.`
+            );
+        }
+
+        if (pending.resendCount >= OTP_MAX_RESENDS) {
+            throw new HttpError(
+                429,
+                'Maximum code resends reached. Please start registration again.'
+            );
+        }
+
+        const code = generateSixDigitCode();
+        const now = new Date();
+        pending.codeHash = hashOtp(code);
+        pending.attempts = 0;
+        pending.resendCount += 1;
+        pending.lastSentAt = now;
+        pending.expiresAt = new Date(now.getTime() + OTP_EXPIRY_MS);
+        await pending.save();
+
+        const dispatch = await sendVerificationCodeEmail({
+            name: pending.name,
+            email: pending.email,
+            role: pending.role,
+            code,
+            expiresInMinutes: OTP_EXPIRY_MINUTES
+        });
+
+        if (dispatch.status === 'FAILED') {
+            throw new HttpError(
+                503,
+                dispatch.error || 'Could not resend verification email right now. Please try again.'
+            );
+        }
+
+        if (!config.isProd) {
+            console.log(
+                `[Auth Verification Resent] ${pending.email} (${pending.role}) | Code: ${code}${dispatch.previewUrl ? ` | Preview: ${dispatch.previewUrl}` : ''}`
+            );
+        }
+
+        return res.json({
+            message: `A fresh 6-digit verification code has been sent to ${pending.email}.`,
+            expiresInMinutes: OTP_EXPIRY_MINUTES,
+            previewUrl: dispatch.previewUrl || ''
         });
     })
 );
@@ -161,7 +354,18 @@ router.post(
         );
 
         if (!user) {
+            const hasPending = await PendingRegistration.exists({ email: cleanEmail });
+            if (hasPending) {
+                throw new HttpError(
+                    403,
+                    'Your email is not verified yet. Please complete email verification to finish creating your account.'
+                );
+            }
             throw new HttpError(401, 'Invalid email address or password.');
+        }
+
+        if (user.emailVerified === false) {
+            throw new HttpError(403, 'Please verify your email address before signing in.');
         }
 
         if (user.status === USER_STATUS.BANNED) {
@@ -288,7 +492,7 @@ router.patch(
     '/profile',
     authenticate,
     asyncHandler(async (req, res) => {
-        const { name, whatsappNumber, phone, shippingAddress, syncShopWhatsapp } = req.body || {};
+        const { name, phone, shippingAddress } = req.body || {};
 
         if (name !== undefined) {
             const cleanName = String(name).trim();
@@ -296,25 +500,6 @@ router.patch(
                 throw new HttpError(400, 'Name must be between 2 and 100 characters.');
             }
             req.user.name = cleanName;
-        }
-
-        if (whatsappNumber !== undefined) {
-            const trimmed = String(whatsappNumber).trim();
-            if (req.user.role === USER_ROLES.SELLER || trimmed) {
-                const waCheck = normalizeWhatsAppNumber(trimmed);
-                if (!waCheck.valid) {
-                    throw new HttpError(400, waCheck.message);
-                }
-                req.user.whatsappNumber = waCheck.e164;
-                if (req.user.role === USER_ROLES.SELLER && syncShopWhatsapp !== false) {
-                    await Shop.updateOne(
-                        { ownerId: req.user._id },
-                        { $set: { whatsappNumber: waCheck.e164 } }
-                    );
-                }
-            } else {
-                req.user.whatsappNumber = '';
-            }
         }
 
         if (phone !== undefined) {

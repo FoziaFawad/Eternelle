@@ -14,18 +14,18 @@ const ESCROW_STATUS = Object.freeze({
     REFUNDED: 'REFUNDED'
 });
 
-const buyerWhatsappSchema = new mongoose.Schema(
+const emailDeliverySchema = new mongoose.Schema(
     {
         status: {
             type: String,
-            enum: ['SENT', 'READY_LINK', 'FAILED', 'PENDING'],
+            enum: ['SENT', 'FAILED', 'PENDING'],
             default: 'PENDING'
         },
-        provider: { type: String, default: 'WHATSAPP_LINK' },
-        recipientNumber: { type: String, default: '' },
-        messageText: { type: String, default: '' },
-        waLink: { type: String, default: '' },
-        providerMessageId: { type: String, default: '' },
+        provider: { type: String, default: 'SMTP' },
+        recipientEmail: { type: String, default: '' },
+        subject: { type: String, default: '' },
+        messageId: { type: String, default: '' },
+        previewUrl: { type: String, default: '' },
         sentAt: { type: Date, default: null },
         error: { type: String, default: '' }
     },
@@ -70,8 +70,8 @@ const orderSchema = new mongoose.Schema(
             default: ORDER_STATUS.PROCESSING,
             index: true
         },
-        buyerWhatsappNotification: {
-            type: buyerWhatsappSchema,
+        buyerEmailNotification: {
+            type: emailDeliverySchema,
             default: () => ({})
         }
     },
@@ -89,4 +89,4 @@ orderSchema.set('toJSON', {
 
 const Order = mongoose.model('Order', orderSchema);
 
-module.exports = { Order, ORDER_STATUS, ESCROW_STATUS };
+module.exports = { Order, ORDER_STATUS, ESCROW_STATUS, emailDeliverySchema };

@@ -120,6 +120,8 @@
             me: () => request('/api/auth/me'),
             refresh: () => request('/api/auth/refresh', { method: 'POST' }, false),
             register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
+            verifyEmail: (payload) => request('/api/auth/verify-email', { method: 'POST', body: payload }),
+            resendVerification: (payload) => request('/api/auth/resend-verification', { method: 'POST', body: payload }),
             login: (payload) => request('/api/auth/login', { method: 'POST', body: payload }),
             logout: async () => {
                 try {
@@ -175,16 +177,16 @@
             shopOrders: () => request('/api/orders/shop'),
             updateShopOrderStatus: (subOrderId, status) =>
                 request(`/api/orders/shop/${subOrderId}/status`, { method: 'PATCH', body: { status } }),
-            resendWhatsApp: (subOrderId) =>
-                request(`/api/orders/shop/${subOrderId}/resend-whatsapp`, { method: 'POST' }),
-            resendBuyerWhatsApp: (orderId) =>
-                request(`/api/orders/my/${orderId}/resend-whatsapp`, { method: 'POST' })
+            resendSellerEmail: (subOrderId) =>
+                request(`/api/orders/shop/${subOrderId}/resend-email`, { method: 'POST' }),
+            resendBuyerEmail: (orderId) =>
+                request(`/api/orders/my/${orderId}/resend-email`, { method: 'POST' })
         },
         notifications: {
             list: () => request('/api/notifications'),
             markRead: (id) => request(`/api/notifications/${id}/read`, { method: 'PATCH' }),
             markAllRead: () => request('/api/notifications/read-all', { method: 'PATCH' }),
-            testWhatsApp: () => request('/api/notifications/test-whatsapp', { method: 'POST' })
+            testEmail: () => request('/api/notifications/test-email', { method: 'POST' })
         },
         admin: {
             overview: () => request('/api/admin/overview'),

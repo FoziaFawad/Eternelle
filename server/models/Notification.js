@@ -25,25 +25,25 @@ const notificationSchema = new mongoose.Schema(
         },
         channel: {
             type: String,
-            enum: ['WHATSAPP', 'IN_APP'],
-            default: 'WHATSAPP'
+            enum: ['EMAIL', 'IN_APP'],
+            default: 'EMAIL'
         },
         type: {
             type: String,
-            enum: ['NEW_ORDER', 'ORDER_CONFIRMATION', 'ORDER_STATUS', 'TEST_ALERT', 'SHOP_VERIFICATION'],
+            enum: ['NEW_ORDER', 'ORDER_CONFIRMATION', 'EMAIL_VERIFICATION', 'ORDER_STATUS', 'TEST_EMAIL', 'SHOP_VERIFICATION'],
             default: 'NEW_ORDER'
         },
         title: { type: String, required: true },
         message: { type: String, required: true },
-        recipientNumber: { type: String, default: '' },
+        recipientEmail: { type: String, default: '' },
         deliveryStatus: {
             type: String,
-            enum: ['SENT', 'READY_LINK', 'FAILED', 'PENDING'],
+            enum: ['SENT', 'FAILED', 'PENDING'],
             default: 'PENDING'
         },
-        provider: { type: String, default: 'WHATSAPP_LINK' },
-        providerMessageId: { type: String, default: '' },
-        waLink: { type: String, default: '' },
+        provider: { type: String, default: 'SMTP' },
+        messageId: { type: String, default: '' },
+        previewUrl: { type: String, default: '' },
         error: { type: String, default: '' },
         read: { type: Boolean, default: false, index: true }
     },

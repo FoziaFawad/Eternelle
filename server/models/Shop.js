@@ -58,15 +58,15 @@ const shopSchema = new mongoose.Schema(
             trim: true,
             default: 'https://images.unsplash.com/photo-1603561591411-07134e71a2a9?auto=format&fit=crop&w=1000&q=85'
         },
-        whatsappNumber: {
-            type: String,
-            required: [true, 'WhatsApp notification number is required'],
-            trim: true
-        },
         contactEmail: {
             type: String,
+            required: [true, 'Order notification email is required'],
             trim: true,
-            lowercase: true,
+            lowercase: true
+        },
+        phone: {
+            type: String,
+            trim: true,
             default: ''
         },
         address: {

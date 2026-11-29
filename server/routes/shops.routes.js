@@ -10,11 +10,11 @@ const { asyncHandler, HttpError } = require('../middleware/security');
 const {
     slugify,
     isValidObjectId,
-    normalizeWhatsAppNumber,
+    validateEmail,
     sanitizeImageUrl
 } = require('../middleware/validate');
 const { recordAudit } = require('../services/auditService');
-const { getWhatsAppConfigStatus } = require('../services/whatsappService');
+const { getEmailConfigStatus } = require('../services/emailService');
 
 const router = express.Router();
 
@@ -98,11 +98,11 @@ router.get(
             return res.json({
                 shop: null,
                 stats: null,
-                whatsappGateway: getWhatsAppConfigStatus()
+                emailGateway: getEmailConfigStatus()
             });
         }
 
-        const [productCount, orderAgg, pendingOrders, waAlertsCount] = await Promise.all([
+        const [productCount, orderAgg, pendingOrders, emailAlertsCount] = await Promise.all([
             Product.countDocuments({ shopId: shop._id }),
             ShopOrder.aggregate([
                 { $match: { shopId: shop._id } },
@@ -116,7 +116,7 @@ router.get(
                 }
             ]),
             ShopOrder.countDocuments({ shopId: shop._id, status: 'Processing' }),
-            Notification.countDocuments({ shopId: shop._id, channel: 'WHATSAPP' })
+            Notification.countDocuments({ shopId: shop._id, channel: 'EMAIL' })
         ]);
 
         const agg = orderAgg[0] || { totalOrders: 0, grossRevenue: 0, netPayout: 0 };
@@ -129,9 +129,9 @@ router.get(
                 pendingOrders,
                 grossRevenue: agg.grossRevenue,
                 netPayout: agg.netPayout,
-                waAlertsCount
+                emailAlertsCount
             },
-            whatsappGateway: getWhatsAppConfigStatus()
+            emailGateway: getEmailConfigStatus()
         });
     })
 );
@@ -153,8 +153,8 @@ router.post(
             description,
             specialties,
             banner,
-            whatsappNumber,
             contactEmail,
+            phone,
             address
         } = req.body || {};
 
@@ -184,10 +184,9 @@ router.post(
             throw new HttpError(400, 'Selected shop category does not exist.');
         }
 
-        const rawWa = String(whatsappNumber || req.user.whatsappNumber || '').trim();
-        const waCheck = normalizeWhatsAppNumber(rawWa);
-        if (!waCheck.valid) {
-            throw new HttpError(400, waCheck.message);
+        const cleanContactEmail = String(contactEmail || req.user.email || '').trim().toLowerCase();
+        if (!validateEmail(cleanContactEmail)) {
+            throw new HttpError(400, 'Please provide a valid email address for order notifications.');
         }
 
         let baseSlug = slugify(cleanName);
@@ -213,19 +212,13 @@ router.post(
             description: cleanDesc,
             specialties: cleanSpecialties.length ? cleanSpecialties : [category.name],
             banner: sanitizeImageUrl(banner, category.image),
-            whatsappNumber: waCheck.e164,
-            contactEmail: String(contactEmail || req.user.email).trim().toLowerCase(),
+            contactEmail: cleanContactEmail,
+            phone: String(phone || req.user.phone || '').trim().slice(0, 40),
             address: String(address || '').trim(),
             status: SHOP_STATUS.PENDING_REVIEW,
             rating: 5.0,
             salesCount: 0
         });
-
-        // Keep seller's user whatsapp synced if they updated it while creating the shop
-        if (req.user.whatsappNumber !== waCheck.e164) {
-            req.user.whatsappNumber = waCheck.e164;
-            await req.user.save();
-        }
 
         await shop.populate('categoryId', 'name slug label');
 
@@ -235,12 +228,12 @@ router.post(
             targetType: 'Shop',
             targetId: shop._id,
             targetLabel: shop.name,
-            details: `Created shop "${shop.name}" with WhatsApp notifications set to ${waCheck.e164}`,
+            details: `Created shop "${shop.name}" with order alert email ${cleanContactEmail}`,
             ipAddress: req.ip
         });
 
         return res.status(201).json({
-            message: `Your shop "${shop.name}" is now live! You can now publish products and receive WhatsApp order notifications.`,
+            message: `Your shop "${shop.name}" is now live! You can publish products and receive email order alerts.`,
             shop: formatShop(shop, 0)
         });
     })
@@ -263,8 +256,8 @@ router.patch(
             description,
             specialties,
             banner,
-            whatsappNumber,
             contactEmail,
+            phone,
             address
         } = req.body || {};
 
@@ -304,15 +297,15 @@ router.patch(
         if (banner !== undefined) {
             shop.banner = sanitizeImageUrl(banner, shop.banner);
         }
-        if (whatsappNumber !== undefined) {
-            const waCheck = normalizeWhatsAppNumber(whatsappNumber);
-            if (!waCheck.valid) throw new HttpError(400, waCheck.message);
-            shop.whatsappNumber = waCheck.e164;
-            req.user.whatsappNumber = waCheck.e164;
-            await req.user.save();
-        }
         if (contactEmail !== undefined) {
-            shop.contactEmail = String(contactEmail).trim().toLowerCase();
+            const cleanEmail = String(contactEmail).trim().toLowerCase();
+            if (!validateEmail(cleanEmail)) {
+                throw new HttpError(400, 'Please enter a valid order notification email address.');
+            }
+            shop.contactEmail = cleanEmail;
+        }
+        if (phone !== undefined) {
+            shop.phone = String(phone).trim().slice(0, 40);
         }
         if (address !== undefined) {
             shop.address = String(address).trim();

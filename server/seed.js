@@ -101,7 +101,7 @@ async function seedFullDatabase() {
         shopCats[c.name] = c;
     }
 
-    async function upsertUser({ name, email, password, role, whatsappNumber = '', phone = '', shippingAddress = '' }) {
+    async function upsertUser({ name, email, password, role, phone = '', shippingAddress = '' }) {
         let user = await User.findOne({ email: email.toLowerCase() });
         if (!user) {
             const passwordHash = await User.hashPassword(password);
@@ -110,9 +110,9 @@ async function seedFullDatabase() {
                 email: email.toLowerCase(),
                 passwordHash,
                 role,
-                whatsappNumber,
                 phone,
                 shippingAddress,
+                emailVerified: true,
                 status: 'ACTIVE'
             });
         }
@@ -124,7 +124,7 @@ async function seedFullDatabase() {
         email: 'admin@eternelle.com',
         password: 'Admin@Eternelle1',
         role: USER_ROLES.ADMIN,
-        whatsappNumber: '+923000000001'
+        phone: '+923000000001'
     });
 
     const sellerFawad = await upsertUser({
@@ -132,7 +132,7 @@ async function seedFullDatabase() {
         email: 'fawad@gems.com',
         password: 'Seller@Eternelle1',
         role: USER_ROLES.SELLER,
-        whatsappNumber: '+923001234567'
+        phone: '+923001234567'
     });
 
     const sellerElena = await upsertUser({
@@ -140,7 +140,7 @@ async function seedFullDatabase() {
         email: 'elena@lumina.com',
         password: 'Seller@Eternelle1',
         role: USER_ROLES.SELLER,
-        whatsappNumber: '+33612345678'
+        phone: '+33612345678'
     });
 
     const sellerMarco = await upsertUser({
@@ -148,7 +148,7 @@ async function seedFullDatabase() {
         email: 'marco@valencia.com',
         password: 'Seller@Eternelle1',
         role: USER_ROLES.SELLER,
-        whatsappNumber: '+393471234567'
+        phone: '+393471234567'
     });
 
     const sellerZaveri = await upsertUser({
@@ -156,7 +156,7 @@ async function seedFullDatabase() {
         email: 'zara@royalzaveri.com',
         password: 'Seller@Eternelle1',
         role: USER_ROLES.SELLER,
-        whatsappNumber: '+923219876543'
+        phone: '+923219876543'
     });
 
     await upsertUser({
@@ -185,8 +185,8 @@ async function seedFullDatabase() {
         description: 'Flagship curator of certified unheated Kashmir sapphires, Swat Valley emeralds, and sovereign 18K gold heirlooms.',
         specialties: ['Kashmir Sapphires', 'Swat Emeralds', '18K Sovereign Gold'],
         banner: 'https://images.unsplash.com/photo-1515562141207-7a88fb7ce338?auto=format&fit=crop&w=1000&q=85',
-        whatsappNumber: sellerFawad.whatsappNumber,
         contactEmail: sellerFawad.email,
+        phone: sellerFawad.phone,
         address: 'Zamzama Boulevard, Clifton, Karachi',
         status: SHOP_STATUS.VERIFIED,
         rating: 4.9,
@@ -202,8 +202,8 @@ async function seedFullDatabase() {
         description: 'Contemporary architectural VVS1 diamond solitaires, precision platinum settings, and heirloom tennis bracelets.',
         specialties: ['VVS1 Diamonds', 'Platinum 950', 'Tennis Bracelets'],
         banner: 'https://images.unsplash.com/photo-1603561591411-07134e71a2a9?auto=format&fit=crop&w=1000&q=85',
-        whatsappNumber: sellerElena.whatsappNumber,
         contactEmail: sellerElena.email,
+        phone: sellerElena.phone,
         address: '14 Place Vendôme, Paris',
         status: SHOP_STATUS.VERIFIED,
         rating: 4.8,
@@ -219,8 +219,8 @@ async function seedFullDatabase() {
         description: 'Hand-forged hallmarked Sterling Silver 925 cuffs and rings inlaid with Badakhshan lapis lazuli and tourmaline.',
         specialties: ['Hallmarked 925 Silver', 'Lapis Lazuli', 'Artisanal Cuffs'],
         banner: 'https://images.unsplash.com/photo-1573408301185-9146fe634ad0?auto=format&fit=crop&w=1000&q=85',
-        whatsappNumber: sellerMarco.whatsappNumber,
         contactEmail: sellerMarco.email,
+        phone: sellerMarco.phone,
         address: 'Via Monte Napoleone 18, Milan',
         status: SHOP_STATUS.VERIFIED,
         rating: 4.9,
@@ -236,8 +236,8 @@ async function seedFullDatabase() {
         description: 'Heritage goldsmiths reviving Mughal-inspired Burmese ruby chandelier earrings and rose-gold bridal parures.',
         specialties: ['Burmese Rubies', '18K Rose Gold', 'Heritage Drop Earrings'],
         banner: 'https://images.unsplash.com/photo-1599643477877-530eb83abc8e?auto=format&fit=crop&w=1000&q=85',
-        whatsappNumber: sellerZaveri.whatsappNumber,
         contactEmail: sellerZaveri.email,
+        phone: sellerZaveri.phone,
         address: 'MM Alam Road, Gulberg III, Lahore',
         status: SHOP_STATUS.PENDING_REVIEW,
         rating: 4.9,

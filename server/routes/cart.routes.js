@@ -20,7 +20,7 @@ async function getHydratedCart(userId) {
         _id: { $in: productIds },
         status: PRODUCT_STATUS.APPROVED
     })
-        .populate('shopId', 'name slug status whatsappNumber')
+        .populate('shopId', 'name slug status')
         .populate('categoryId', 'name slug');
 
     const prodMap = new Map(products.map((p) => [String(p._id), p]));
