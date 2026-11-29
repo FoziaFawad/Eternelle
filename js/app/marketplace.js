@@ -679,27 +679,66 @@
         }
     };
 
+    window.resendBuyerOrderWhatsApp = async function resendBuyerOrderWhatsApp(orderId) {
+        try {
+            const res = await ApiClient.orders.resendBuyerWhatsApp(orderId);
+            showToast(res.message || 'WhatsApp confirmation triggered.');
+            await loadDashboardData();
+            renderMarketplaceView();
+            if (res.whatsappNotification) {
+                openWhatsAppPreviewModal(res.whatsappNotification, 'Your Buyer Order Confirmation');
+            }
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
     function openOrderConfirmationModal(order, shopOrders) {
+        const buyerWa = order.buyerWhatsappNotification || {};
+        const buyerSent = buyerWa.status === 'SENT';
+
         openModal(`
             <div style="padding-top:6px;">
-                <span class="mp-kicker">Order Complete &bull; Seller WhatsApp Alerts Dispatched</span>
+                <span class="mp-kicker">Order Complete &bull; Buyer &amp; Seller WhatsApp Alerts Dispatched</span>
                 <h3 style="font-family:'Italiana',serif; font-size:32px; color:#fff6ed; margin-bottom:8px;">Thank You! Order ${esc(order.orderNumber)} Placed</h3>
                 <p style="font-size:13px; color:#d1d5db; margin-bottom:18px; line-height:1.6;">
                     Total Paid: <strong style="color:#dec79f;">${formatMoney(order.total)}</strong> &bull;
                     Delivering to: <span style="color:#fff6ed;">${esc(order.shippingAddress)}</span>
                 </p>
 
+                <!-- 1. Separate Buyer WhatsApp Confirmation -->
+                <div style="padding:16px; border-radius:16px; background:rgba(16, 32, 24, 0.72); border:1px solid rgba(37, 211, 102, 0.45); margin-bottom:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                        <strong style="color:#fff6ed;">Your Buyer Order Confirmation</strong>
+                        <span class="wa-badge ${buyerSent ? 'sent' : buyerWa.status === 'FAILED' ? 'failed' : 'ready'}">
+                            ${buyerSent ? `Confirmation Sent (${esc(buyerWa.provider)}) ✓` : buyerWa.status === 'FAILED' ? 'Confirmation Needs Action' : 'WhatsApp Confirmation Ready'}
+                        </span>
+                    </div>
+                    <div style="font-size:12px; color:#d1fae5; margin-bottom:10px;">
+                        Your WhatsApp: <strong style="color:#25d366;">${esc(buyerWa.recipientNumber || order.buyerPhone)}</strong>
+                    </div>
+                    ${buyerWa.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:11px; margin-bottom:10px;">${esc(buyerWa.error)}</div>` : ''}
+                    ${
+                        buyerWa.waLink
+                            ? `<a href="${esc(buyerWa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="display:inline-flex; text-decoration:none;">
+                                Open My WhatsApp Confirmation &rarr;
+                               </a>`
+                            : ''
+                    }
+                </div>
+
+                <!-- 2. Separate Seller Shop Order Notification(s) -->
                 <div style="display:flex; flex-direction:column; gap:12px; margin-bottom:20px;">
                     ${shopOrders
                         .map((so) => {
                             const wa = so.whatsappNotification || {};
                             const isSent = wa.status === 'SENT';
                             return `
-                                <div style="padding:16px; border-radius:16px; background:#0a0a0a; border:1px solid rgba(37, 211, 102, 0.35);">
+                                <div style="padding:16px; border-radius:16px; background:#0a0a0a; border:1px solid rgba(197, 159, 93, 0.35);">
                                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-                                        <strong style="color:#fff6ed;">${esc(so.shopName)} (${esc(so.subOrderNumber)})</strong>
+                                        <strong style="color:#fff6ed;">Shop Alert: ${esc(so.shopName)} (${esc(so.subOrderNumber)})</strong>
                                         <span class="wa-badge ${isSent ? 'sent' : wa.status === 'FAILED' ? 'failed' : 'ready'}">
-                                            ${isSent ? `WhatsApp Sent (${esc(wa.provider)}) ✓` : wa.status === 'FAILED' ? `WhatsApp Alert Needs Action` : 'WhatsApp Order Alert Ready'}
+                                            ${isSent ? `Seller Notified (${esc(wa.provider)}) ✓` : wa.status === 'FAILED' ? 'Seller Alert Needs Action' : 'Seller Alert Ready'}
                                         </span>
                                     </div>
                                     <div style="font-size:12px; color:#9ca3af; margin-bottom:10px;">
@@ -709,7 +748,7 @@
                                     ${wa.error ? `<div style="padding:8px 10px; border-radius:10px; background:#2b0f0f; border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:11px; margin-bottom:10px;">${esc(wa.error)}</div>` : ''}
                                     ${
                                         wa.waLink
-                                            ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="display:inline-flex; text-decoration:none;">
+                                            ? `<a href="${esc(wa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="display:inline-flex; text-decoration:none; padding:8px 14px; font-size:11px; flex:0 0 auto;">
                                                 Open Seller WhatsApp Alert &rarr;
                                                </a>`
                                             : ''
@@ -2399,8 +2438,9 @@
                                 <input type="text" name="buyerName" required value="${esc(user.name)}" placeholder="Full Name" class="luxury-input" style="width:100%;">
                             </div>
                             <div class="field-group">
-                                <label class="field-label">Phone / WhatsApp Number *</label>
-                                <input type="tel" name="buyerPhone" required value="${esc(user.phone || user.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
+                                <label class="field-label" style="color:#25d366;">WhatsApp / Mobile Number (For Confirmation) *</label>
+                                <input type="tel" name="buyerPhone" required value="${esc(user.phone || user.whatsappNumber || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%; border-color:rgba(37,211,102,0.4);">
+                                <div style="font-size:11px; color:#9ca3af; margin-top:4px;">Include country code (e.g. +923001234567) to receive your WhatsApp order confirmation.</div>
                             </div>
                         </div>
 
@@ -2494,8 +2534,8 @@
                         </div>
 
                         <div style="padding:12px; border-radius:12px; background:rgba(37,211,102,0.08); border:1px solid rgba(37,211,102,0.28); font-size:12px; color:#a7f3d0; margin-top:16px;">
-                            <strong style="color:#25d366;">WhatsApp Dispatch Ready:</strong>
-                            Full delivery details will be sent immediately to ${uniqueShops.map(esc).join(', ')} on WhatsApp.
+                            <strong style="color:#25d366;">Dual WhatsApp Notifications:</strong>
+                            You will receive an order confirmation on your WhatsApp, and ${uniqueShops.map(esc).join(', ')} will immediately receive your order details.
                         </div>
                     </aside>
                 </div>
@@ -2573,6 +2613,18 @@
                                         </div>
                                     </div>
                                     <div style="font-size:12px; color:#9ca3af; margin-bottom:10px;">Delivery: ${esc(o.shippingAddress)}</div>
+                                    ${(() => {
+                                        const bwa = o.buyerWhatsappNotification || {};
+                                        if (!bwa.status && !bwa.recipientNumber) return '';
+                                        const cls = bwa.status === 'SENT' ? 'sent' : bwa.status === 'FAILED' ? 'failed' : 'ready';
+                                        return `
+                                            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
+                                                <span class="wa-badge ${cls}">WhatsApp Confirmation: ${esc(bwa.status || 'LOGGED')}</span>
+                                                ${bwa.waLink ? `<a href="${esc(bwa.waLink)}" target="_blank" rel="noopener noreferrer" class="btn-whatsapp" style="text-decoration:none; padding:5px 12px; font-size:10px;">Open Confirmation</a>` : ''}
+                                                <button type="button" class="filter-pill" style="padding:5px 11px; font-size:10px;" onclick="resendBuyerOrderWhatsApp('${esc(o.id)}')">Resend Confirmation</button>
+                                            </div>
+                                        `;
+                                    })()}
                                     ${(o.shopOrders || [])
                                         .map(
                                             (so) => `

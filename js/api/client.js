@@ -176,7 +176,9 @@
             updateShopOrderStatus: (subOrderId, status) =>
                 request(`/api/orders/shop/${subOrderId}/status`, { method: 'PATCH', body: { status } }),
             resendWhatsApp: (subOrderId) =>
-                request(`/api/orders/shop/${subOrderId}/resend-whatsapp`, { method: 'POST' })
+                request(`/api/orders/shop/${subOrderId}/resend-whatsapp`, { method: 'POST' }),
+            resendBuyerWhatsApp: (orderId) =>
+                request(`/api/orders/my/${orderId}/resend-whatsapp`, { method: 'POST' })
         },
         notifications: {
             list: () => request('/api/notifications'),

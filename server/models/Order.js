@@ -14,6 +14,24 @@ const ESCROW_STATUS = Object.freeze({
     REFUNDED: 'REFUNDED'
 });
 
+const buyerWhatsappSchema = new mongoose.Schema(
+    {
+        status: {
+            type: String,
+            enum: ['SENT', 'READY_LINK', 'FAILED', 'PENDING'],
+            default: 'PENDING'
+        },
+        provider: { type: String, default: 'WHATSAPP_LINK' },
+        recipientNumber: { type: String, default: '' },
+        messageText: { type: String, default: '' },
+        waLink: { type: String, default: '' },
+        providerMessageId: { type: String, default: '' },
+        sentAt: { type: Date, default: null },
+        error: { type: String, default: '' }
+    },
+    { _id: false }
+);
+
 const orderSchema = new mongoose.Schema(
     {
         orderNumber: {
@@ -51,6 +69,10 @@ const orderSchema = new mongoose.Schema(
             enum: Object.values(ORDER_STATUS),
             default: ORDER_STATUS.PROCESSING,
             index: true
+        },
+        buyerWhatsappNotification: {
+            type: buyerWhatsappSchema,
+            default: () => ({})
         }
     },
     { timestamps: true }

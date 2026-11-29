@@ -30,7 +30,7 @@ const notificationSchema = new mongoose.Schema(
         },
         type: {
             type: String,
-            enum: ['NEW_ORDER', 'ORDER_STATUS', 'TEST_ALERT', 'SHOP_VERIFICATION'],
+            enum: ['NEW_ORDER', 'ORDER_CONFIRMATION', 'ORDER_STATUS', 'TEST_ALERT', 'SHOP_VERIFICATION'],
             default: 'NEW_ORDER'
         },
         title: { type: String, required: true },

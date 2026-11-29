@@ -598,6 +598,101 @@ async function notifySellerOfNewOrder({ shopOrder, sellerWhatsAppNumber, sellerN
     return dispatch;
 }
 
+function buildBuyerOrderConfirmationMessage(order, shopOrders = []) {
+    const dateStr = new Date(order.createdAt || Date.now()).toLocaleString('en-US', {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+    });
+
+    const paymentLabels = {
+        ESCROW_CARD: 'Insured Escrow Card',
+        CASH_ON_DELIVERY: 'Cash on Armored Delivery',
+        BANK_WIRE: 'Sovereign Bank Wire'
+    };
+
+    const itemLines = [];
+    let idx = 1;
+    for (const so of shopOrders) {
+        for (const item of so.items || []) {
+            const spec = [item.metal, item.carat].filter(Boolean).join(' • ');
+            itemLines.push(
+                `${idx++}. ${item.title}${spec ? ` (${spec})` : ''} × ${item.qty} — $${(item.price * item.qty).toLocaleString()} [${so.shopName}]`
+            );
+        }
+    }
+
+    const shopNames = [...new Set(shopOrders.map((s) => s.shopName).filter(Boolean))].join(', ');
+
+    return [
+        `✨ *ÉTERNELLE GEMS — ORDER CONFIRMED* ✨`,
+        ``,
+        `Dear *${order.buyerName}*, thank you for your order!`,
+        ``,
+        `🧾 *Order Number:* ${order.orderNumber}`,
+        `📅 *Date:* ${dateStr}`,
+        shopNames ? `🏪 *Boutique(s):* ${shopNames}` : null,
+        `💳 *Payment:* ${paymentLabels[order.paymentMethod] || order.paymentMethod}`,
+        `📍 *Delivery Address:* ${order.shippingAddress}`,
+        order.notes ? `📝 *Your Note:* ${order.notes}` : null,
+        ``,
+        `💎 *Your Ordered Pieces*`,
+        ...itemLines,
+        ``,
+        `🚚 *Insured Delivery:* Complimentary`,
+        `💰 *Total Amount:* *$${Number(order.total || 0).toLocaleString()}*`,
+        ``,
+        `Your order is now being prepared by the atelier. You can track live status updates anytime in your Éternelle Buyer Portal.`
+    ]
+        .filter((line) => line !== null)
+        .join('\n');
+}
+
+async function notifyBuyerOfOrderConfirmation({ order, shopOrders = [], buyerWhatsAppNumber }) {
+    const messageText = buildBuyerOrderConfirmationMessage(order, shopOrders);
+    const itemsSummary = shopOrders
+        .flatMap((so) =>
+            (so.items || []).map((i) => `${i.title} x${i.qty} ($${(i.price * i.qty).toLocaleString()})`)
+        )
+        .join(', ');
+    const shopNames = [...new Set(shopOrders.map((s) => s.shopName).filter(Boolean))].join(', ');
+
+    const dispatch = await sendWhatsAppMessage({
+        recipientNumber: buyerWhatsAppNumber,
+        messageText,
+        metadata: {
+            type: 'ORDER_CONFIRMATION',
+            orderId: order._id.toString(),
+            orderNumber: order.orderNumber,
+            shopName: shopNames || 'Éternelle Gems',
+            sellerName: order.buyerName,
+            buyerName: order.buyerName,
+            buyerPhone: order.buyerPhone,
+            buyerEmail: order.buyerEmail,
+            shippingAddress: order.shippingAddress,
+            itemsSummary,
+            grossAmount: order.total,
+            netPayout: order.total
+        }
+    });
+
+    await Notification.create({
+        recipientId: order.buyerId,
+        orderId: order._id,
+        channel: 'WHATSAPP',
+        type: 'ORDER_CONFIRMATION',
+        title: `Order Confirmed ${order.orderNumber} — $${Number(order.total || 0).toLocaleString()}`,
+        message: messageText,
+        recipientNumber: dispatch.recipientNumber,
+        deliveryStatus: dispatch.status,
+        provider: dispatch.provider,
+        providerMessageId: dispatch.providerMessageId,
+        waLink: dispatch.waLink,
+        error: dispatch.error
+    });
+
+    return dispatch;
+}
+
 // Warm WATI channel cache on boot if WATI is configured
 if (detectActiveProvider() === 'WATI') {
     getWatiChannelInfo(true).catch(() => {});
@@ -607,6 +702,8 @@ module.exports = {
     getWatiChannelInfo,
     getWhatsAppConfigStatus,
     buildOrderWhatsAppMessage,
+    buildBuyerOrderConfirmationMessage,
     sendWhatsAppMessage,
-    notifySellerOfNewOrder
+    notifySellerOfNewOrder,
+    notifyBuyerOfOrderConfirmation
 };

@@ -9,8 +9,11 @@ const { User, USER_ROLES } = require('../models/User');
 const { PlatformSetting } = require('../models/PlatformSetting');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { asyncHandler, HttpError } = require('../middleware/security');
-const { isValidObjectId, validateEmail } = require('../middleware/validate');
-const { notifySellerOfNewOrder } = require('../services/whatsappService');
+const { isValidObjectId, validateEmail, normalizeWhatsAppNumber } = require('../middleware/validate');
+const {
+    notifySellerOfNewOrder,
+    notifyBuyerOfOrderConfirmation
+} = require('../services/whatsappService');
 const { recordAudit } = require('../services/auditService');
 
 const router = express.Router();
@@ -37,13 +40,15 @@ router.post(
 
         const cleanName = String(buyerName || req.user.name || '').trim();
         const cleanEmail = String(buyerEmail || req.user.email || '').trim().toLowerCase();
-        const cleanPhone = String(buyerPhone || req.user.phone || '').trim();
+        const rawPhone = String(buyerPhone || req.user.whatsappNumber || req.user.phone || '').trim();
         const cleanAddress = String(shippingAddress || req.user.shippingAddress || '').trim();
         const cleanNotes = String(notes || '').trim().slice(0, 500);
 
         if (cleanName.length < 2) throw new HttpError(400, 'Recipient full name is required.');
         if (!validateEmail(cleanEmail)) throw new HttpError(400, 'A valid email address is required.');
-        if (cleanPhone.length < 7) throw new HttpError(400, 'A valid contact phone number is required.');
+        if (rawPhone.length < 7) throw new HttpError(400, 'A valid WhatsApp / contact phone number is required.');
+        const buyerWaCheck = normalizeWhatsAppNumber(rawPhone);
+        const cleanPhone = buyerWaCheck.valid ? buyerWaCheck.e164 : rawPhone;
         if (cleanAddress.length < 8) throw new HttpError(400, 'A complete insured delivery address is required.');
 
         const cart = await Cart.findOne({ userId: req.user._id });
@@ -202,6 +207,15 @@ router.post(
             createdShopOrders.push(shopOrder.toJSON());
         }
 
+        // Send separate WhatsApp Order Confirmation message to the Buyer!
+        const buyerWaDispatch = await notifyBuyerOfOrderConfirmation({
+            order,
+            shopOrders: createdShopOrders,
+            buyerWhatsAppNumber: cleanPhone
+        });
+        order.buyerWhatsappNotification = buyerWaDispatch;
+        await order.save();
+
         // Clear buyer's cart & save default phone/address on buyer profile if blank
         cart.items = [];
         await cart.save();
@@ -218,14 +232,49 @@ router.post(
             targetType: 'Order',
             targetId: order._id,
             targetLabel: order.orderNumber,
-            details: `Placed order ${order.orderNumber} ($${order.total}) across ${createdShopOrders.length} shop(s); WhatsApp seller alerts triggered.`,
+            details: `Placed order ${order.orderNumber} ($${order.total}) across ${createdShopOrders.length} shop(s); WhatsApp sent to buyer (${buyerWaDispatch.status}) and seller(s).`,
             ipAddress: req.ip
         });
 
         return res.status(201).json({
-            message: `Order ${order.orderNumber} confirmed! Seller WhatsApp notification dispatched.`,
+            message: `Order ${order.orderNumber} confirmed! WhatsApp confirmation sent to you and the shop owner.`,
             order: order.toJSON(),
             shopOrders: createdShopOrders
+        });
+    })
+);
+
+router.post(
+    '/my/:orderId/resend-whatsapp',
+    authenticate,
+    requireRole(USER_ROLES.BUYER),
+    asyncHandler(async (req, res) => {
+        if (!isValidObjectId(req.params.orderId)) {
+            throw new HttpError(400, 'Invalid order ID.');
+        }
+
+        const order = await Order.findOne({ _id: req.params.orderId, buyerId: req.user._id });
+        if (!order) throw new HttpError(404, 'Order not found.');
+
+        const shopOrders = await ShopOrder.find({ orderId: order._id });
+        const targetPhone = order.buyerPhone || req.user.whatsappNumber || req.user.phone;
+
+        const buyerWaDispatch = await notifyBuyerOfOrderConfirmation({
+            order,
+            shopOrders: shopOrders.map((s) => s.toJSON()),
+            buyerWhatsAppNumber: targetPhone
+        });
+
+        order.buyerWhatsappNotification = buyerWaDispatch;
+        await order.save();
+
+        return res.json({
+            message:
+                buyerWaDispatch.status === 'SENT'
+                    ? `Order confirmation sent to your WhatsApp (${buyerWaDispatch.recipientNumber}).`
+                    : `WhatsApp confirmation prepared for ${buyerWaDispatch.recipientNumber || targetPhone}.`,
+            whatsappNotification: buyerWaDispatch,
+            order: order.toJSON()
         });
     })
 );
