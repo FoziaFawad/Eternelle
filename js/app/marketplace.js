@@ -390,7 +390,7 @@
                     await loadDashboardData();
                 }
             } catch (err) {
-                showToast(err.message || 'Failed to load data from MongoDB.', 'error');
+                showToast(err.message || 'Unable to load right now. Please try again.', 'error');
             } finally {
                 AppState.loading = false;
                 renderMarketplaceView();
@@ -469,7 +469,7 @@
                         ? 'Weak'
                         : passed <= 4
                             ? 'Almost strong'
-                            : 'Production strong ✓';
+                            : 'Strong password ✓';
         }
         for (const [key, ok] of Object.entries(rules)) {
             const el = document.getElementById(`pw-rule-${key}`);
@@ -820,7 +820,7 @@
                 </div>
                 <div class="grid-2">
                     <div class="field-group">
-                        <label class="field-label">Product Category (DB) *</label>
+                        <label class="field-label">Product Category *</label>
                         <select name="categoryId" required class="luxury-select" style="width:100%;">
                             ${cats
                                 .map(
@@ -861,7 +861,7 @@
                     <textarea name="description" rows="3" required class="luxury-input" style="width:100%;" placeholder="Describe gemstone origin, cut, clarity, and metalwork...">${esc(existing?.description || '')}</textarea>
                 </div>
                 <button type="submit" class="btn-gold" style="width:100%; padding:13px;">
-                    ${existing ? 'Save Piece Updates' : 'Publish to MongoDB Catalog'}
+                    ${existing ? 'Save Piece Updates' : 'Publish Masterpiece'}
                 </button>
             </form>
         `);
@@ -882,7 +882,7 @@
         try {
             if (productId) {
                 await ApiClient.products.update(productId, payload);
-                showToast('Product updated in MongoDB.');
+                showToast('Piece updated successfully.');
             } else {
                 await ApiClient.products.create(payload);
                 showToast('New piece published to your shop!');
@@ -899,7 +899,7 @@
         if (!window.confirm(`Remove "${title}" from your shop inventory?`)) return;
         try {
             await ApiClient.products.remove(productId);
-            showToast('Piece removed from MongoDB.');
+            showToast('Piece removed from your shop.');
             await loadDashboardData();
             renderMarketplaceView();
         } catch (err) {
@@ -992,7 +992,7 @@
                 shippingAddress: form.shippingAddress ? form.shippingAddress.value.trim() : undefined
             });
             applySessionData(data);
-            showToast(data.message || 'Profile saved to MongoDB.');
+            showToast(data.message || 'Profile updated successfully.');
             renderMarketplaceView();
         } catch (err) {
             showToast(err.message, 'error');
@@ -1128,8 +1128,8 @@
     window.adminDeleteShop = async function adminDeleteShop(shopId, shopName, productCount) {
         const msg =
             productCount > 0
-                ? `Permanently delete shop "${shopName}" AND its ${productCount} product(s) from MongoDB? This cannot be undone.`
-                : `Permanently delete shop "${shopName}" from MongoDB? This cannot be undone.`;
+                ? `Permanently delete shop "${shopName}" AND its ${productCount} product(s)? This cannot be undone.`
+                : `Permanently delete shop "${shopName}"? This cannot be undone.`;
         if (!window.confirm(msg)) return;
         try {
             const res = await ApiClient.admin.deleteShop(shopId);
@@ -1257,7 +1257,7 @@
     };
 
     window.adminDeleteProduct = async function adminDeleteProduct(productId, title) {
-        if (!window.confirm(`Permanently delete product "${title}" from MongoDB?`)) return;
+        if (!window.confirm(`Permanently delete product "${title}"?`)) return;
         try {
             const res = await ApiClient.products.remove(productId);
             showToast(res.message || 'Product deleted.');
@@ -1278,7 +1278,7 @@
                 image: form.image.value.trim()
             });
             form.reset();
-            showToast('Category added to MongoDB.');
+            showToast('Category created successfully.');
             await Promise.all([loadCategoriesAndMetals(), loadDashboardData()]);
             renderMarketplaceView();
         } catch (err) {
@@ -1363,7 +1363,7 @@
                 <h3 style="font-family:'Italiana',serif; font-size:30px; color:#fff6ed; margin-bottom:10px;">Delete "${esc(cat.name)}"?</h3>
                 <p style="font-size:13px; color:#d1d5db; margin-bottom:16px; line-height:1.6;">
                     This ${esc(cat.type)} category currently has <strong>${cat.itemCount || 0}</strong> linked item(s).
-                    ${cat.itemCount > 0 ? 'You may optionally migrate those items to another category before permanent deletion.' : 'It can be safely removed from MongoDB.'}
+                    ${cat.itemCount > 0 ? 'You may optionally migrate those items to another category before permanent deletion.' : 'It can be safely deleted.'}
                 </p>
                 ${
                     cat.itemCount > 0 && peers.length > 0
@@ -1433,7 +1433,7 @@
                     <label class="field-label">Strong Password * (8+ chars, A-Z, a-z, 0-9, !@#$)</label>
                     <input type="password" name="password" required minlength="8" placeholder="Admin@Strong1" class="luxury-input" style="width:100%;">
                 </div>
-                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Create Account in MongoDB</button>
+                <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Create Account</button>
             </form>
         `);
     };
@@ -1592,8 +1592,8 @@
 
     window.adminDeleteUser = async function adminDeleteUser(userId, name, shopName) {
         const msg = shopName
-            ? `Permanently delete user "${name}" AND their shop "${shopName}" (including all its products) from MongoDB? This cannot be undone.`
-            : `Permanently delete user "${name}" from MongoDB? This cannot be undone.`;
+            ? `Permanently delete user "${name}" AND their shop "${shopName}" (including all its products)? This cannot be undone.`
+            : `Permanently delete user "${name}"? This cannot be undone.`;
         if (!window.confirm(msg)) return;
         try {
             const res = await ApiClient.admin.deleteUser(userId);
@@ -1694,7 +1694,7 @@
                 <div class="mp-container">
                     <div class="panel-card" style="text-align:center; padding:72px 24px;">
                         <div class="spinner-gold"></div>
-                        <p style="color:#dec79f; font-size:13px; letter-spacing:2px; text-transform:uppercase; margin-top:14px;">Loading live data from MongoDB...</p>
+                        <p style="color:#dec79f; font-size:13px; letter-spacing:2px; text-transform:uppercase; margin-top:14px;">Curating your collection...</p>
                     </div>
                 </div>
             `;
@@ -1731,10 +1731,10 @@
             <div class="mp-container">
                 <div class="mp-header">
                     <div>
-                        <span class="mp-kicker">${activeShop ? `${esc(activeShop.name)} Collection` : 'Live MongoDB Catalog'}</span>
+                        <span class="mp-kicker">${activeShop ? `${esc(activeShop.name)} Collection` : 'Haute Joaillerie Collection'}</span>
                         <h1 class="mp-title">${activeShop ? esc(activeShop.name) : 'Product Categories'}</h1>
                         <p class="mp-subtitle">
-                            ${activeShop ? esc(activeShop.description) : 'Every category, shop, and certified jewelry piece below is served live from MongoDB Atlas.'}
+                            ${activeShop ? esc(activeShop.description) : 'Discover certified natural gemstones, 18K gold, platinum, and hallmarked Silver 925 pieces from verified ateliers.'}
                         </p>
                     </div>
                     <div style="display:flex; gap:10px; flex-wrap:wrap;">
@@ -2038,7 +2038,7 @@
                     <div>
                         <span class="mp-kicker">Verified Multi-Vendor Maisons</span>
                         <h1 class="mp-title">Shops &amp; Ateliers</h1>
-                        <p class="mp-subtitle">Explore independent seller shops directly from MongoDB — register as a Seller to launch your own boutique.</p>
+                        <p class="mp-subtitle">Explore independent ateliers and verified boutiques — register as a Seller to launch your own shop.</p>
                     </div>
                     <div style="display:flex; gap:10px; flex-wrap:wrap;">
                         ${
@@ -2119,10 +2119,10 @@
                         <img src="https://images.unsplash.com/photo-1603561591411-07134e71a2a9?auto=format&fit=crop&w=900&q=85" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="Diamond Solitaire Jewelry">
                         <div class="auth-visual-scrim"></div>
                         <div class="auth-visual-content">
-                            <span class="mp-kicker">Production-Grade Access</span>
+                            <span class="mp-kicker">Private Member Access</span>
                             <h2 class="mp-title" style="font-size:44px; margin-bottom:12px;">The Collector Vault</h2>
                             <p style="font-size:13px; color:#d1d5db; line-height:1.7;">
-                                Secured with bcrypt password hashing, HttpOnly rotating JWT sessions, role-based access control, and real-time MongoDB persistence.
+                                Manage your private jewelry acquisitions, track insured deliveries, or run your independent boutique with instant WhatsApp order notifications.
                             </p>
                         </div>
                         <div class="auth-visual-content" style="display:flex; flex-direction:column; gap:10px;">
@@ -2268,7 +2268,7 @@
                     <div class="panel-card" style="text-align:center; padding:64px 24px;">
                         <span class="mp-kicker">Buyer Shopping Cart</span>
                         <h2 class="mp-title" style="font-size:40px; margin-bottom:12px;">Sign In as a Buyer</h2>
-                        <p style="color:#9ca3af; max-width:480px; margin:0 auto 24px;">Create a Buyer account or sign in to save your shopping cart in MongoDB and place insured orders across all shops.</p>
+                        <p style="color:#9ca3af; max-width:480px; margin:0 auto 24px;">Create a Buyer account or sign in to save your shopping cart and place insured orders across all boutiques.</p>
                         <div style="display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
                             <button type="button" class="btn-gold" onclick="AppRouter.go('auth', { authTab: 'register', registerRole: 'BUYER' })">Create Buyer Account</button>
                             <button type="button" class="btn-outline" style="flex:0 0 auto;" onclick="AppRouter.go('auth', { authTab: 'login' })">Sign In</button>
@@ -2287,7 +2287,7 @@
 
                 <div class="mp-header">
                     <div>
-                        <span class="mp-kicker">Step 3 &bull; Synced with MongoDB</span>
+                        <span class="mp-kicker">Step 3 &bull; Armored Escrow Cart</span>
                         <h1 class="mp-title">Shopping Cart</h1>
                         <p class="mp-subtitle">Review your selected pieces and quantities before proceeding to delivery details.</p>
                     </div>
@@ -2628,7 +2628,7 @@
                                 <input type="text" name="name" required minlength="2" placeholder="e.g. Royal Sapphire Atelier" class="luxury-input" style="width:100%;">
                             </div>
                             <div class="field-group">
-                                <label class="field-label">Shop Category (from DB) *</label>
+                                <label class="field-label">Shop Category *</label>
                                 <select name="categoryId" required class="luxury-select" style="width:100%;">
                                     ${shopCats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
                                 </select>
@@ -2674,7 +2674,7 @@
                         </div>
 
                         <button type="submit" class="btn-gold" style="width:100%; padding:15px; margin-top:8px;">
-                            Launch My Shop in MongoDB &rarr;
+                            Launch My Shop &rarr;
                         </button>
                     </form>
                 </div>
@@ -2698,7 +2698,7 @@
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px;">
                         <div>
                             <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed;">Shop Inventory (${AppState.sellerProducts.length})</h3>
-                            <p style="font-size:12px; color:#9ca3af;">All pieces listed here are stored in MongoDB and immediately visible to buyers.</p>
+                            <p style="font-size:12px; color:#9ca3af;">Every piece published here appears immediately in your storefront for buyers.</p>
                         </div>
                         <button type="button" class="btn-gold" onclick="openProductFormModal()">+ Add New Product</button>
                     </div>
@@ -3156,7 +3156,7 @@
         } else if (AppState.adminTab === 'categories') {
             tabContent = `
                 <div class="panel-card">
-                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Create Category in MongoDB</h3>
+                    <h3 style="font-family:'Italiana',serif; font-size:28px; color:#fff6ed; margin-bottom:16px;">Create New Category</h3>
                     <form onsubmit="event.preventDefault(); adminCreateCategory(this);" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
                         <div><label class="field-label">Name *</label><input type="text" name="name" required placeholder="Watches" class="luxury-input" style="width:100%;"></div>
                         <div><label class="field-label">Type *</label><select name="type" class="luxury-select" style="width:100%;"><option value="PRODUCT">Product Category</option><option value="SHOP">Shop Category</option></select></div>

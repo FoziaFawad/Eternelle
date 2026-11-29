@@ -597,7 +597,7 @@ router.delete(
         return res.json({
             message: deletedShopName
                 ? `User "${user.name}", shop "${deletedShopName}", and ${deletedProductsCount} product(s) deleted.`
-                : `User "${user.name}" permanently deleted from MongoDB.`
+                : `User "${user.name}" has been permanently deleted.`
         });
     })
 );
@@ -643,7 +643,7 @@ router.patch(
         });
 
         return res.json({
-            message: 'Platform settings saved to MongoDB.',
+            message: 'Platform settings saved successfully.',
             settings: {
                 commissionRate: settings.commissionRate,
                 listingFee: settings.listingFee,

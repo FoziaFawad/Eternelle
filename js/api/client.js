@@ -101,7 +101,7 @@
             let message = data.error;
             if (!message) {
                 if (!isJson && (response.status === 404 || response.status === 405)) {
-                    message = `Backend API unreachable (HTTP ${response.status}). Make sure your Node.js/Express server is deployed and routing /api/*.`;
+                    message = `Service temporarily unavailable (HTTP ${response.status}). Please refresh and try again.`;
                 } else {
                     message = `Request failed (HTTP ${response.status})`;
                 }

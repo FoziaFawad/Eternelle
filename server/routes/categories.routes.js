@@ -182,7 +182,7 @@ router.delete(
             ipAddress: req.ip
         });
 
-        return res.json({ message: `Category "${category.name}" deleted from MongoDB.` });
+        return res.json({ message: `Category "${category.name}" has been deleted.` });
     })
 );
 
