@@ -103,6 +103,62 @@
     }
     window.showToast = showToast;
 
+    function renderImageUploadField({ name, label, value = '', folder = 'products', placeholder = 'https://res.cloudinary.com/...' }) {
+        const uid = `img-up-${name}-${Math.random().toString(36).slice(2, 8)}`;
+        const safeVal = esc(value || '');
+        return `
+            <div class="field-group" data-upload-wrapper="${uid}">
+                <label class="field-label">${esc(label)}</label>
+                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                    <img id="${uid}-preview" src="${safeVal || JEWELRY_FALLBACK_SVG}" onerror="this.src=JEWELRY_FALLBACK_SVG" alt="Preview" style="width:52px; height:52px; border-radius:10px; object-fit:cover; border:1px solid var(--border-gold); flex-shrink:0; background:var(--bg-cream);">
+                    <div style="flex:1; min-width:180px; display:flex; flex-direction:column; gap:6px;">
+                        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                            <label for="${uid}-file" id="${uid}-btn" class="filter-pill" style="cursor:pointer; border-color:var(--border-gold); color:var(--gold-deep); background:var(--bg-subtle); margin:0;">
+                                Upload Image
+                            </label>
+                            <input id="${uid}-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" style="display:none;" onchange="handleImageFileSelect(this, '${uid}', '${esc(folder)}')">
+                            <span id="${uid}-status" style="font-size:11px; color:var(--ink-muted);">JPG, PNG, WEBP up to 5 MB (or paste URL below)</span>
+                        </div>
+                        <input id="${uid}-url" type="url" name="${esc(name)}" value="${safeVal}" placeholder="${esc(placeholder)}" class="luxury-input" style="width:100%;" oninput="const img=document.getElementById('${uid}-preview'); if(img) img.src=this.value.trim()||JEWELRY_FALLBACK_SVG;">
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    window.handleImageFileSelect = async function handleImageFileSelect(fileInput, uid, folder) {
+        const file = fileInput && fileInput.files && fileInput.files[0];
+        if (!file) return;
+
+        if (file.size > 5 * 1024 * 1024) {
+            showToast('Image must be 5 MB or smaller.', 'error');
+            fileInput.value = '';
+            return;
+        }
+
+        const btn = document.getElementById(`${uid}-btn`);
+        const statusEl = document.getElementById(`${uid}-status`);
+        const urlInput = document.getElementById(`${uid}-url`);
+        const preview = document.getElementById(`${uid}-preview`);
+
+        if (btn) btn.textContent = 'Uploading...';
+        if (statusEl) statusEl.textContent = `Uploading "${file.name}"...`;
+
+        try {
+            const res = await ApiClient.uploads.image(file, folder || 'products');
+            if (urlInput) urlInput.value = res.url;
+            if (preview) preview.src = res.url;
+            if (statusEl) statusEl.innerHTML = `<span style="color:#15803d; font-weight:600;">Uploaded ✓</span>`;
+            showToast('Image uploaded and ready to save.');
+        } catch (err) {
+            if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">Upload failed</span>`;
+            showToast(err.message || 'Image upload failed.', 'error');
+        } finally {
+            if (btn) btn.textContent = 'Upload Image';
+            fileInput.value = '';
+        }
+    };
+
     function openModal(html) {
         const root = document.getElementById('modal-root');
         if (!root) return;
@@ -975,10 +1031,7 @@
                         <input type="text" name="hallmark" value="${esc(existing?.hallmark || '')}" placeholder="GIA-8841209 (auto if blank)" class="luxury-input" style="width:100%;">
                     </div>
                 </div>
-                <div class="field-group">
-                    <label class="field-label">Product Image URL (Optional)</label>
-                    <input type="url" name="image" value="${esc(existing?.image || '')}" placeholder="https://images.unsplash.com/..." class="luxury-input" style="width:100%;">
-                </div>
+                ${renderImageUploadField({ name: 'image', label: 'Product Image (Upload or URL)', value: existing?.image || '', folder: 'products' })}
                 <div class="field-group">
                     <label class="field-label">Description *</label>
                     <textarea name="description" rows="3" required class="luxury-input" style="width:100%;" placeholder="Describe gemstone origin, cut, clarity, and metalwork...">${esc(existing?.description || '')}</textarea>
@@ -1215,10 +1268,7 @@
                         <input type="text" name="address" value="${esc(shop.address || '')}" class="luxury-input" style="width:100%;">
                     </div>
                 </div>
-                <div class="field-group">
-                    <label class="field-label">Banner Image URL</label>
-                    <input type="url" name="banner" value="${esc(shop.banner || '')}" class="luxury-input" style="width:100%;">
-                </div>
+                ${renderImageUploadField({ name: 'banner', label: 'Shop Banner Image (Upload or URL)', value: shop.banner || '', folder: 'shops' })}
                 <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Save Shop Changes</button>
             </form>
         `);
@@ -1341,10 +1391,7 @@
                         <input type="text" name="hallmark" required value="${esc(p.hallmark)}" class="luxury-input" style="width:100%;">
                     </div>
                 </div>
-                <div class="field-group">
-                    <label class="field-label">Image URL</label>
-                    <input type="url" name="image" value="${esc(p.image || '')}" class="luxury-input" style="width:100%;">
-                </div>
+                ${renderImageUploadField({ name: 'image', label: 'Product Image (Upload or URL)', value: p.image || '', folder: 'products' })}
                 <div class="field-group">
                     <label class="field-label">Description *</label>
                     <textarea name="description" rows="3" required class="luxury-input" style="width:100%;">${esc(p.description || '')}</textarea>
@@ -1430,15 +1477,10 @@
                     <label class="field-label">Subtitle</label>
                     <input type="text" name="subtitle" value="${esc(cat.subtitle || '')}" class="luxury-input" style="width:100%;">
                 </div>
-                <div class="grid-2">
-                    <div class="field-group">
-                        <label class="field-label">Image URL</label>
-                        <input type="url" name="image" value="${esc(cat.image || '')}" class="luxury-input" style="width:100%;">
-                    </div>
-                    <div class="field-group">
-                        <label class="field-label">Sort Order</label>
-                        <input type="number" name="sortOrder" value="${esc(cat.sortOrder ?? 0)}" class="luxury-input" style="width:100%;">
-                    </div>
+                ${renderImageUploadField({ name: 'image', label: 'Category Cover Image (Upload or URL)', value: cat.image || '', folder: 'categories' })}
+                <div class="field-group">
+                    <label class="field-label">Sort Order</label>
+                    <input type="number" name="sortOrder" value="${esc(cat.sortOrder ?? 0)}" class="luxury-input" style="width:100%;">
                 </div>
                 <button type="submit" class="btn-gold" style="width:100%; padding:13px;">Save Category Changes</button>
             </form>
@@ -2826,16 +2868,11 @@
                             </div>
                         </div>
 
-                        <div class="grid-2">
-                            <div class="field-group">
-                                <label class="field-label">Contact Phone (Optional)</label>
-                                <input type="tel" name="phone" value="${esc(user.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
-                            </div>
-                            <div class="field-group">
-                                <label class="field-label">Banner Image URL (Optional)</label>
-                                <input type="url" name="banner" placeholder="https://images.unsplash.com/..." class="luxury-input" style="width:100%;">
-                            </div>
+                        <div class="field-group">
+                            <label class="field-label">Contact Phone (Optional)</label>
+                            <input type="tel" name="phone" value="${esc(user.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                         </div>
+                        ${renderImageUploadField({ name: 'banner', label: 'Shop Banner Image (Upload or URL)', value: '', folder: 'shops' })}
 
                         <button type="submit" class="btn-gold" style="width:100%; padding:15px; margin-top:8px;">
                             Launch My Shop &rarr;
@@ -3066,16 +3103,11 @@
                                 <input type="text" name="address" value="${esc(shop.address || '')}" class="luxury-input" style="width:100%;">
                             </div>
                         </div>
-                        <div class="grid-2">
-                            <div class="field-group">
-                                <label class="field-label">Contact Phone (Optional)</label>
-                                <input type="tel" name="phone" value="${esc(shop.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
-                            </div>
-                            <div class="field-group">
-                                <label class="field-label">Banner Image URL</label>
-                                <input type="url" name="banner" value="${esc(shop.banner || '')}" class="luxury-input" style="width:100%;">
-                            </div>
+                        <div class="field-group">
+                            <label class="field-label">Contact Phone (Optional)</label>
+                            <input type="tel" name="phone" value="${esc(shop.phone || '')}" placeholder="+923001234567" class="luxury-input" style="width:100%;">
                         </div>
+                        ${renderImageUploadField({ name: 'banner', label: 'Shop Banner Image (Upload or URL)', value: shop.banner || '', folder: 'shops' })}
                         <button type="submit" class="btn-gold" style="padding:12px 24px;">Save Shop Settings</button>
                     </form>
                 </div>
@@ -3312,13 +3344,17 @@
             tabContent = `
                 <div class="panel-card">
                     <h3 style="font-family:'Italiana',serif; font-size:28px; color:var(--ink); margin-bottom:16px;">Create New Category</h3>
-                    <form onsubmit="event.preventDefault(); adminCreateCategory(this);" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
-                        <div><label class="field-label">Name *</label><input type="text" name="name" required placeholder="Watches" class="luxury-input" style="width:100%;"></div>
-                        <div><label class="field-label">Type *</label><select name="type" class="luxury-select" style="width:100%;"><option value="PRODUCT">Product Category</option><option value="SHOP">Shop Category</option></select></div>
-                        <div><label class="field-label">Display Label</label><input type="text" name="label" placeholder="Haute Horlogerie" class="luxury-input" style="width:100%;"></div>
-                        <div><label class="field-label">Subtitle</label><input type="text" name="subtitle" placeholder="Swiss mechanical pieces" class="luxury-input" style="width:100%;"></div>
-                        <div><label class="field-label">Image URL</label><input type="url" name="image" placeholder="https://..." class="luxury-input" style="width:100%;"></div>
-                        <button type="submit" class="btn-gold" style="height:40px;">+ Add Category</button>
+                    <form onsubmit="event.preventDefault(); adminCreateCategory(this);" style="margin-bottom:24px;">
+                        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:12px; align-items:end; margin-bottom:12px;">
+                            <div><label class="field-label">Name *</label><input type="text" name="name" required placeholder="Watches" class="luxury-input" style="width:100%;"></div>
+                            <div><label class="field-label">Type *</label><select name="type" class="luxury-select" style="width:100%;"><option value="PRODUCT">Product Category</option><option value="SHOP">Shop Category</option></select></div>
+                            <div><label class="field-label">Display Label</label><input type="text" name="label" placeholder="Haute Horlogerie" class="luxury-input" style="width:100%;"></div>
+                            <div><label class="field-label">Subtitle</label><input type="text" name="subtitle" placeholder="Swiss mechanical pieces" class="luxury-input" style="width:100%;"></div>
+                        </div>
+                        <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">
+                            <div style="flex:1; min-width:260px;">${renderImageUploadField({ name: 'image', label: 'Category Cover Image (Upload or URL)', value: '', folder: 'categories' })}</div>
+                            <button type="submit" class="btn-gold" style="height:44px; margin-bottom:16px;">+ Add Category</button>
+                        </div>
                     </form>
 
                     <div style="display:flex; flex-direction:column; gap:10px;">
