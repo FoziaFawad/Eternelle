@@ -70,8 +70,12 @@
         }
 
         if (body !== undefined) {
-            fetchOpts.headers['Content-Type'] = 'application/json';
-            fetchOpts.body = JSON.stringify(body);
+            if (typeof FormData !== 'undefined' && body instanceof FormData) {
+                fetchOpts.body = body;
+            } else {
+                fetchOpts.headers['Content-Type'] = 'application/json';
+                fetchOpts.body = JSON.stringify(body);
+            }
         }
 
         const response = await fetch(url, fetchOpts);
@@ -201,6 +205,15 @@
             deleteUser: (id) => request(`/api/admin/users/${id}`, { method: 'DELETE' }),
             orders: () => request('/api/admin/orders'),
             updateSettings: (payload) => request('/api/admin/settings', { method: 'PATCH', body: payload })
+        },
+        uploads: {
+            status: () => request('/api/uploads/status'),
+            image: (file, folder = 'products') => {
+                const fd = new FormData();
+                fd.append('file', file);
+                fd.append('folder', folder);
+                return request('/api/uploads/image', { method: 'POST', body: fd });
+            }
         }
     };
 })();

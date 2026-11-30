@@ -18,6 +18,7 @@ const cartRoutes = require('./routes/cart.routes');
 const ordersRoutes = require('./routes/orders.routes');
 const notificationsRoutes = require('./routes/notifications.routes');
 const adminRoutes = require('./routes/admin.routes');
+const uploadsRoutes = require('./routes/uploads.routes');
 
 const app = express();
 
@@ -156,6 +157,7 @@ app.use('/api/cart', cartRoutes);
 app.use('/api/orders', ordersRoutes);
 app.use('/api/notifications', notificationsRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/uploads', uploadsRoutes);
 
 app.use('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
